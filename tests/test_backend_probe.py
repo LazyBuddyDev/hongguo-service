@@ -11,6 +11,35 @@ from unittest.mock import Mock, patch
 from lazybuddy_hongguo.backend import passport as p
 
 class Tests(unittest.TestCase):
+    def test_probe_failures_keep_redacted_exception_origins(self):
+        def fail(*args,**kwargs):raise OSError('SECRET-cookie-url')
+        for operation,stage in [('login','passport_login'),('save','credential_save'),('restore','account_restore')]:
+            with self.subTest(operation=operation):
+                probe=p.Probe(True)
+                if operation=='login':
+                    with patch.object(p,'Passport',side_effect=fail):probe.login(probe.generation,threading.Event())
+                elif operation=='save':
+                    probe.state='verifying';probe.client=Mock(record=fail)
+                    probe.save()
+                else:
+                    with patch.object(p.credentials,'read',side_effect=fail):probe.restore()
+                detail=probe.diagnostic
+                self.assertEqual(detail['stage'],stage)
+                self.assertEqual(detail['exception_type'],'OSError')
+                self.assertEqual(detail['stack_origin'],'exception')
+                self.assertTrue(any(frame['function']=='fail' for frame in detail['stack']))
+                self.assertNotIn('SECRET',str(probe.status()))
+                probe.cancel()
+                self.assertIsNone(probe.diagnostic)
+    def test_successful_save_and_restore_clear_previous_diagnostics(self):
+        probe=p.Probe(True);probe.state='verifying';probe.uid='123';probe.client=Mock()
+        probe.diagnostic={'event':'old'}
+        with patch.object(p.Passport,'restore',return_value=Mock(confirm=Mock(return_value='123'))),patch.object(p.credentials,'save'):
+            self.assertTrue(probe.save())
+        self.assertIsNone(probe.diagnostic)
+        probe.diagnostic={'event':'old'}
+        with patch.object(p.credentials,'read',return_value={'uid':'123'}),patch.object(p.Passport,'restore',return_value=Mock(confirm=Mock(return_value='123'))):probe.restore()
+        self.assertIsNone(probe.diagnostic)
     def test_redirect_allowlist(self):
         self.assertTrue(p.official('https://hongguoduanju.com/a'))
         self.assertTrue(p.official('https://www.hongguoduanju.com/a'))

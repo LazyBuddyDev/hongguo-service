@@ -32,7 +32,7 @@ class Media:
         self.loading=False
         self.error=None
         self.diagnostic=None
-        self.local_error=None
+        self.local_error=None;self.local_diagnostic=None
         self.pending_play=False
         self.recorded=None
         self.last_saved=time.monotonic()
@@ -236,8 +236,12 @@ class Media:
                     if not isinstance(value,dict):raise ValueError('media_input_failed')
                     events.put((generation,value))
                     if value.get('ok') is not True:return
-            except Exception:pass
-            events.put((generation,dict(ok=False,error='media_input_failed')))
+            except Exception as failure:
+                from .diagnostics import describe
+                events.put((generation,dict(ok=False,error='media_input_failed',diagnostic=describe('media_input_failed',stage='input_read',exception=failure))))
+                return
+            from .diagnostics import describe
+            events.put((generation,dict(ok=False,error='media_input_failed',diagnostic=describe('media_input_failed',stage='input_eof'))))
         self.input_reader=threading.Thread(target=read,daemon=True)
         self.input_reader.start()
         return self.state()
@@ -284,12 +288,13 @@ class Media:
                 if self.arguments.get('position',0)>0:self.request('seek',dict(value=self.arguments['position']))
                 if self.pending_play:self.request('play',{})
             except Exception as error:
-                self.error=code(error);self.close(wait=False)
+                from .diagnostics import describe
+                self.error=code(error);self.diagnostic=getattr(error,'diagnostic',None) or describe(self.error,stage='media_prepare',context=self.metadata,exception=error);self.close(wait=False)
 
     def state(self):
         if self.browser:return dict(self.metadata,loading=self.loading,prepared=self.resource is not None,session=self.generation,
                 resource=dict(url=self.resource,mime='video/mp4') if self.resource else None,danmaku=True,suspended=self.suspended,error=self.error,diagnostic=self.diagnostic,
-                progress_error=self.local_error or self.account.sync_error,progress_diagnostic=getattr(self.account,'sync_diagnostic',None),progress_pending=self.flush_thread is not None)
+                progress_error=self.local_error or self.account.sync_error,progress_diagnostic=self.local_diagnostic if self.local_error else getattr(self.account,'sync_diagnostic',None),progress_pending=self.flush_thread is not None)
         try:
             state=self.request('status',{}) if self.process is not None else dict(loaded=False,playing=False,eos=False,position=0,duration=0)
         except Exception as failure:
@@ -300,7 +305,7 @@ class Media:
             self.checkpoint(state);self.stop_resources();self.flush()
             state=dict(state,loaded=False,playing=False)
         return dict(self.metadata,**state)|dict(loading=self.loading,error=self.error or state.get('error'),
-                    producer_pid=self.process.pid if self.process else None,progress_error=self.local_error or self.account.sync_error,progress_diagnostic=getattr(self.account,'sync_diagnostic',None),
+                    producer_pid=self.process.pid if self.process else None,progress_error=self.local_error or self.account.sync_error,progress_diagnostic=self.local_diagnostic if self.local_error else getattr(self.account,'sync_diagnostic',None),
                     progress_pending=self.flush_thread is not None)
 
     def request(self,method,args):
@@ -314,8 +319,10 @@ class Media:
 
     def checkpoint(self,state):
         self.last_saved=time.monotonic()
-        try:self.record(state);self.local_error=None
-        except Exception:self.local_error='progress_save_failed'
+        try:self.record(state);self.local_error=None;self.local_diagnostic=None
+        except Exception as failure:
+            from .diagnostics import describe
+            self.local_error='progress_save_failed';self.local_diagnostic=getattr(failure,'diagnostic',None) or describe(self.local_error,stage='progress_save',exception=failure)
 
     def record(self,state):
         if not self.metadata or not self.resolver or not state.get('duration') or state.get('position',0)<=0:return
@@ -327,7 +334,8 @@ class Media:
         reply=self.account.call(dict(command='progress',series=self.metadata['series'],
             value=dict(episode=episode,time=state['position'],updated=time.time()),
             context=dict(item=item,count=max(row['number'] for row in catalog),duration=state['duration'])))
-        if reply.get('error') in ('history_save_failed','history_invalid'):raise ValueError('progress_save_failed')
+        if reply.get('error') in ('history_save_failed','history_invalid'):
+            error=ValueError('progress_save_failed');error.diagnostic=reply.get('error_diagnostic');raise error
         self.recorded=checkpoint
 
     def flush(self):
@@ -340,7 +348,9 @@ class Media:
                 current_epoch=epoch
                 while True:
                     try:self.account.call(dict(command='sync',flush=True,epoch=current_epoch))
-                    except Exception:self.local_error='progress_sync_failed'
+                    except Exception as failure:
+                        from .diagnostics import describe
+                        self.local_error='progress_sync_failed';self.local_diagnostic=describe(self.local_error,stage='progress_sync',exception=failure)
                     with self.flush_guard:
                         if self.flush_again is None:self.flush_thread=None;return
                         current_epoch,self.flush_again=self.flush_again,None

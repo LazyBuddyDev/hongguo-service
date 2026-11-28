@@ -14,6 +14,19 @@ class Backend:
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_error_and_diagnostic_have_the_same_priority(self):
+        service=Service(Backend)
+        reply=service.account_reply({'error':'history_save_failed','error_diagnostic':{'stage':'history_save'},'favorites_error':'favorites_unavailable','favorites_diagnostic':{'stage':'favorites'}},'account.status')
+        self.assertEqual(reply['diagnostic']['stage'],'history_save')
+    def test_deferred_failure_keeps_the_worker_exception_origin(self):
+        def broken(request,cancelled):raise ValueError('SECRET')
+        service=Service(Backend,broken)
+        job=service.handle(dict(version=1,id='test',method='work.begin',args=dict(method='search',args={})))['data']['job']
+        service.work[job].thread.join(2)
+        reply=service.handle(dict(version=1,id='test',method='work.status',args=dict(job=job)))['data']['reply']
+        frames=reply['error']['diagnostic']['stack']
+        self.assertTrue(any(row['function']=='broken' for row in frames))
+        self.assertNotIn('SECRET',str(reply))
     def test_deferred_search_releases_control_and_discarded_covers_stay_private(self):
         entered=threading.Event();release=threading.Event()
         def search(request,cancelled):

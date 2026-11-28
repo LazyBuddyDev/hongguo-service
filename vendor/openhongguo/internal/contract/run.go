@@ -503,7 +503,14 @@ func decode(resp *sdk.Response) ([]byte, error) {
 				return nil, err
 			}
 			defer zr.Close()
-			return io.ReadAll(io.LimitReader(zr, 8<<20))
+			body, err := io.ReadAll(io.LimitReader(zr, (8<<20)+1))
+			if err != nil {
+				return nil, err
+			}
+			if len(body) > 8<<20 {
+				return nil, fmt.Errorf("contract response body exceeds limit")
+			}
+			return body, nil
 		}
 	}
 	return resp.Body, nil

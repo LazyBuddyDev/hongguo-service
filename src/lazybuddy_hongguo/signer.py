@@ -86,8 +86,9 @@ class LocalSigner:
                 if len(payload)>65536:raise ValueError('resolver_session_too_large')
                 if process.poll() is None:
                     process.stdin.write(payload);process.stdin.flush()
-            except Exception:
-                events.put((generation,dict(ok=False,error='app_source_unavailable')))
+            except Exception as failure:
+                from .diagnostics import describe
+                events.put((generation,dict(ok=False,error='app_source_unavailable',diagnostic=describe('app_source_unavailable',stage='signer_prepare',exception=failure))))
         worker=threading.Thread(target=write,daemon=True)
         worker.start()
         return worker

@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from . import credentials
+from lazybuddy_hongguo.diagnostics import describe
 
 BASE = 'https://hongguoduanju.com'
 PARAMS = dict(aid='513755', passport_jssdk_version='3.4.10', passport_jssdk_type='normal',
@@ -150,6 +151,7 @@ class Probe:
         self.uid = None
         self.fingerprint = None
         self.error = None
+        self.diagnostic = None
         self.salt = secrets.token_bytes(32)
         self.persist = persist
         self.saved = False
@@ -157,7 +159,7 @@ class Probe:
     def status(self):
         with self.lock:
             return dict(state=self.state, expires_at=self.deadline, identity_verified=self.state == 'signed_in',
-                        identity_fingerprint=self.fingerprint, error=self.error, credentials_persisted=self.saved,
+                        identity_fingerprint=self.fingerprint, error=self.error, diagnostic=self.diagnostic, credentials_persisted=self.saved,
                         app_account_verified=False, favorites_read=False, favorites_written=False)
 
     def cancel(self):
@@ -171,6 +173,7 @@ class Probe:
             self.saved = False
             self.state = 'cancelled'
             self.error = None
+            self.diagnostic = None
 
     def start(self):
         self.cancel()
@@ -180,6 +183,7 @@ class Probe:
             event = self.cancelled
             self.state = 'preparing'
             self.error = None
+            self.diagnostic = None
         threading.Thread(target=self.login, args=(generation, event), daemon=True).start()
 
     def update(self, generation, **values):
@@ -191,6 +195,7 @@ class Probe:
             return True
 
     def login(self, generation, event):
+        if not self.update(generation,diagnostic=None):return
         try:
             client = Passport()
             data = client.call('/passport/web/get_qrcode/', next=BASE + '/')
@@ -219,8 +224,9 @@ class Probe:
                     self.update(generation, image=b'')
                     return
             self.update(generation, state='expired', image=b'')
-        except Exception:
-            self.update(generation, state='failed', image=b'', error='login_step_failed')
+        except Exception as error:
+            self.update(generation, state='failed', image=b'', error='login_step_failed',
+                        diagnostic=describe('login_step_failed',stage='passport_login',exception=error))
 
     def save(self, generation=None):
         with self.lock:
@@ -233,11 +239,12 @@ class Probe:
             with self.lock:
                 if generation!=self.generation:return False
                 credentials.save(record)
-                return self.update(generation,state='signed_in',saved=True,error=None)
-        except Exception:
+                return self.update(generation,state='signed_in',saved=True,error=None,diagnostic=None)
+        except Exception as error:
             with self.lock:
                 if generation==self.generation:
                     self.error='credential_save_failed'
+                    self.diagnostic=describe(self.error,stage='credential_save',exception=error)
                     if self.state=='verifying':self.state='failed'
             return False
 
@@ -245,6 +252,7 @@ class Probe:
         with self.lock:generation=self.generation
         try:
             if cancelled is not None and cancelled.is_set():return
+            if not self.update(generation,diagnostic=None):return
             record = credentials.read()
             if record is None:
                 return
@@ -255,7 +263,8 @@ class Probe:
             if uid != record['uid']:
                 raise ValueError('saved_identity_changed')
             self.update(generation,state='signed_in',client=client,uid=uid,
-                        fingerprint=hashlib.sha256(self.salt+uid.encode()).hexdigest()[:12],error=None)
+                        fingerprint=hashlib.sha256(self.salt+uid.encode()).hexdigest()[:12],error=None,diagnostic=None)
         except Exception as error:
             reason='invalid_credential_scope' if isinstance(error,ValueError) and error.args==('invalid_credential_scope',) else 'saved_session_verification_failed'
-            self.update(generation,state='failed',error=reason)
+            self.update(generation,state='failed',error=reason,
+                        diagnostic=describe(reason,stage='account_restore',exception=error))

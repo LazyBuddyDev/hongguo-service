@@ -3,6 +3,13 @@ from pathlib import Path
 from unittest.mock import patch
 from lazybuddy_hongguo import diagnostics as d
 class Tests(unittest.TestCase):
+ def test_deep_exception_keeps_the_actual_origin(self):
+  def origin():raise ValueError('SECRET')
+  def nested(depth):return nested(depth-1) if depth else origin()
+  try:nested(10)
+  except Exception as error:row=d.describe('progress_sync_failed',stage='test',exception=error)
+  self.assertTrue(any(frame['function']=='origin' for frame in row['stack']))
+  self.assertEqual(row['stack_origin'],'exception')
  def test_error_details_are_pure_and_redacted(self):
   with tempfile.TemporaryDirectory() as root,patch.dict(os.environ,LAZYBUDDY_DATA_DIR=root,LAZYBUDDY_LOG_DIR=root):
    try:raise ValueError('SECRET')

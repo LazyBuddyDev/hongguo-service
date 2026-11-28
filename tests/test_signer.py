@@ -21,7 +21,7 @@ class Tests(unittest.TestCase):
             self.assertTrue(events.empty())
         with patch.object(signer,'environment',side_effect=ValueError('SECRET')):
             signer.prepare_input(process,b'{}',events,8).join(2)
-            self.assertEqual(events.get_nowait(),(8,dict(ok=False,error='app_source_unavailable')))
+            generation,event=events.get_nowait();self.assertEqual(generation,8);self.assertEqual(event['error'],'app_source_unavailable');self.assertEqual(event['diagnostic']['stage'],'signer_prepare');self.assertTrue(event['diagnostic']['stack'])
 
     def test_legacy_and_explicit_remote_do_not_start_java(self):
         signer=LocalSigner()

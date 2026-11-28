@@ -116,7 +116,10 @@ class Service:
         def execute():
             try:
                 if not cancelled.is_set():result.put((True,run(cancelled)))
-            except Exception:result.put((False,None))
+            except Exception as failure:
+                from .diagnostics import describe
+                code={'search':'search_failed','cover.read':'cover_unavailable'}.get(method,'account_request_failed')
+                result.put((False,describe(code,stage=method.replace('.','_'),exception=failure)))
         thread=threading.Thread(target=execute,daemon=True)
         self.next_work+=1
         self.work[self.next_work]=Work(method,cancelled,result,thread,time.monotonic()+60)
@@ -133,17 +136,19 @@ class Service:
             data['history']={series:{key:row.get(key) for key in ('episode','time','updated')} for series,row in raw.get('history',{}).items()}
             data.update({key:raw.get(key) for key in ('sync_state','sync_error')})
         from .diagnostics import describe
-        for field in ('error','favorites_error','sync_error'):
-            if data.get(field):data['diagnostic']=(raw.get('sync_diagnostic') if field=='sync_error' else None) or describe(data[field],stage='account')
+        for field in ('error','sync_error','favorites_error'):
+            if data.get(field):
+                data['diagnostic']=raw.get({'sync_error':'sync_diagnostic','favorites_error':'favorites_diagnostic','error':'error_diagnostic'}[field]) or describe(data[field],stage='account')
+                break
         return data
 
     def handle(self, request):
         supplied_id=request.get('id','') if isinstance(request,dict) else ''
         identifier=supplied_id if isinstance(supplied_id,str) and len(supplied_id)<=128 else ''
 
-        def error(code,exception=None):
+        def error(code,exception=None,diagnostic=None):
             from .diagnostics import describe
-            detail=describe(code,stage='api',context=request.get('args') if isinstance(request,dict) and isinstance(request.get('args'),dict) else None,exception=exception)
+            detail=diagnostic or getattr(exception,'diagnostic',None) or describe(code,stage='api',context=request.get('args') if isinstance(request,dict) and isinstance(request.get('args'),dict) else None,exception=exception)
             return dict(version=VERSION, id=identifier, ok=False, error=dict(code=code,diagnostic=detail))
 
         if not isinstance(request, dict) or set(request) - {'version', 'id', 'method', 'args'}:
@@ -168,7 +173,7 @@ class Service:
                 return error('invalid_request')
             try:return ok(dict(job=self.begin_work(request,args['method'],args['args'])))
             except ValueError as failure:return error(str(failure) if str(failure) in ('request_busy','search_unavailable','cover_unavailable','invalid_request','account_busy') else 'account_request_failed')
-            except Exception:return error('account_request_failed')
+            except Exception as failure:return error('account_request_failed',failure)
         if method=='work.status':
             if set(args)!={'job'} or type(args['job']) is not int:return error('invalid_request')
             job=self.work.get(args['job'])
@@ -177,13 +182,13 @@ class Service:
             except queue.Empty:return ok(dict(pending=True))
             del self.work[args['job']]
             code={'search':'search_failed','cover.read':'cover_unavailable'}.get(job.method,'account_request_failed')
-            if not success:return ok(dict(reply=error(code)))
+            if not success:return ok(dict(reply=error(code,diagnostic=payload)))
             try:
                 if job.method=='search':reply=self.search_reply(payload)
                 elif job.method=='cover.read':reply=ok(payload)
                 else:self.last_account=payload;reply=ok(self.account_reply(payload,job.method))
                 return ok(dict(reply=reply))
-            except Exception:return ok(dict(reply=error(code)))
+            except Exception as failure:return ok(dict(reply=error(code,failure)))
         if method == 'health':
             return dict(version=VERSION, id=identifier, ok=True, data=dict(service='hongguo', api_version=VERSION,capabilities=dict(browser_resources=True,credential_scopes=True)))
         if method=='lifecycle.suspend':
@@ -191,23 +196,23 @@ class Service:
             try:
                 self.close()
                 return dict(version=VERSION,id=identifier,ok=True,data=dict(suspended=True))
-            except Exception:
-                return error('suspend_failed')
+            except Exception as failure:
+                return error('suspend_failed',failure)
         if method == 'search':
             try:
                 if self.search_factory is None:
                     return error('search_unavailable')
                 return self.search_reply(self.search_factory(request))
-            except Exception:
-                return error('search_failed')
+            except Exception as failure:
+                return error('search_failed',failure)
         if method == 'cover.read':
             if set(args)!={'series'} or not isinstance(args['series'],str):
                 return error('cover_unavailable')
             try:
                 series=args['series']
                 return ok(dict(series=series,**self.cover_work(series)(None)))
-            except Exception:
-                return error('cover_unavailable')
+            except Exception as failure:
+                return error('cover_unavailable',failure)
         commands = {'account.status': 'status', 'account.restore': 'restore', 'account.login': 'login',
                     'account.cancel': 'cancel', 'account.logout': 'logout', 'favorites.read': 'favorites',
                     'favorites.set': 'favorite_set', 'progress.read': 'status', 'progress.sync': 'sync'}
@@ -232,7 +237,7 @@ class Service:
                 return dict(version=VERSION, id=identifier, ok=True, data=data)
             except Exception as failure:
                 from .errors import code
-                return error(code(failure))
+                return error(code(failure),failure)
         if method not in commands:
             return error('unknown_method')
         allowed = {'series', 'favorite'} if method == 'favorites.set' else set()
@@ -280,7 +285,11 @@ class Service:
                     account=self.account;previous=self.last_account.copy()
                     def work():
                         try:result=account.call(dict(command=commands[method],**args))
-                        except Exception:result=dict(previous,**({'sync_error':'progress_sync_failed','sync_state':'failed'} if method=='progress.sync' else {'favorites_error':'favorites_sync_failed'}))
+                        except Exception as failure:
+                            from .diagnostics import describe
+                            field='sync_error' if method=='progress.sync' else 'favorites_error'
+                            diagnostic=describe('progress_sync_failed' if method=='progress.sync' else 'favorites_sync_failed',stage=method.replace('.','_'),exception=failure)
+                            result=dict(previous,**({field:'progress_sync_failed','sync_state':'failed','sync_diagnostic':diagnostic} if method=='progress.sync' else {field:'favorites_sync_failed','favorites_diagnostic':diagnostic}))
                         replies.put(dict(result,operation_method=method))
                     thread=threading.Thread(target=work,daemon=True)
                     self.operation=(thread,replies,method);thread.start()

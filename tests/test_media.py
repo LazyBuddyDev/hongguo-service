@@ -26,6 +26,14 @@ class Account:
 
 
 class Tests(unittest.TestCase):
+    def test_local_save_failure_has_its_own_diagnostic_not_old_cloud_error(self):
+        account=Account();account.sync_diagnostic={'event':'progress_sync_failed','stage':'old_cloud'}
+        media=Media(account);media.browser=True
+        with patch.object(media,'record',side_effect=OSError('SECRET')):media.checkpoint({'position':1,'duration':2})
+        state=media.state()
+        self.assertEqual(state['progress_error'],'progress_save_failed')
+        self.assertEqual(state['progress_diagnostic']['stage'],'progress_save')
+        self.assertNotIn('SECRET',str(state['progress_diagnostic']))
     def test_closed_media_reports_its_final_progress_transaction_until_it_finishes(self):
         media=Media(Account());entered=threading.Event();release=threading.Event()
         def sync(request):entered.set();release.wait(2);return {}

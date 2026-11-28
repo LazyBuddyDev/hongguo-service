@@ -107,21 +107,23 @@ class Account:
         self.history_guard=threading.RLock();self.request_guard=threading.Lock();self.sync_guard=threading.Lock()
         self.lifecycle_guard=threading.Lock()
         self.stopping=False;self.lifecycle_epoch=0;self.write_epoch=None;self.write_pending=False
-        self.probe=passport.Probe(persist=True); self.name=''; self.history={}; self.owner=None; self.profile=None; self.favorites=[]; self.favorites_error=None; self.history_invalid=False; self.history_error=None; self.sync_state='idle'; self.sync_error=None;self.sync_diagnostic=None; self.cloud_count=0
+        self.probe=passport.Probe(persist=True); self.name=''; self.history={}; self.owner=None; self.profile=None; self.favorites=[]; self.favorites_error=None;self.favorites_diagnostic=None; self.history_invalid=False; self.history_error=None;self.history_diagnostic=None; self.sync_state='idle'; self.sync_error=None;self.sync_diagnostic=None; self.cloud_count=0
     def snapshot(self):
         p=self.probe
         with p.lock:
             signed=p.state=='signed_in' and p.saved
             if signed and self.owner!=p.uid:
-                self.favorites=[]; self.profile=None; self.favorites_error=None
+                self.favorites=[]; self.profile=None; self.favorites_error=None;self.favorites_diagnostic=None
                 self.name=username(p.client)
-                try:self.history=load_history(p.uid); self.history_invalid=False
-                except (ValueError,OSError,json.JSONDecodeError):self.history={}; self.history_invalid=True
+                self.history_error=None;self.history_diagnostic=None;self.sync_error=None;self.sync_diagnostic=None;self.sync_state='idle'
+                try:self.history=load_history(p.uid);self.history_invalid=False
+                except (ValueError,OSError,json.JSONDecodeError) as failure:
+                    from lazybuddy_hongguo.diagnostics import describe
+                    self.history={};self.history_invalid=True;self.history_diagnostic=describe('history_invalid',stage='history_read',exception=failure)
                 self.owner=p.uid
-                self.history_error=None;self.sync_error=None;self.sync_diagnostic=None; self.sync_state='idle'
             error=p.error if not signed else ('history_invalid' if self.history_invalid else self.history_error or p.error)
             return dict(state='signed_in' if signed else ('failed' if p.state=='signed_in' else p.state), name=self.name if signed else '',
-                 sync_state=self.sync_state,sync_error=self.sync_error,sync_diagnostic=self.sync_diagnostic,cloud_count=self.cloud_count,qr=p.image if p.state in ('pending','scanned') else b'', history=self.history_copy() if signed else {}, error=error, favorites=self.favorites if signed else [],favorites_error=self.favorites_error)
+                 favorites_diagnostic=self.favorites_diagnostic,error_diagnostic=self.history_diagnostic if self.history_invalid or self.history_error else getattr(p,'diagnostic',None),sync_state=self.sync_state,sync_error=self.sync_error,sync_diagnostic=self.sync_diagnostic,cloud_count=self.cloud_count,qr=p.image if p.state in ('pending','scanned') else b'', history=self.history_copy() if signed else {}, error=error, favorites=self.favorites if signed else [],favorites_error=self.favorites_error)
     def history_copy(self):
         with self.history_guard:return copy.deepcopy(self.history)
     def save_history(self, proposed=None):
@@ -141,9 +143,11 @@ class Account:
                 try:temp.write_text(encode_history(merged),encoding='utf-8');os.replace(temp,path)
                 finally:temp.unlink(missing_ok=True)
                 self.history=merged
-            self.history_error=None
+            self.history_error=None;self.history_diagnostic=None
             return True
-        except (OSError,ValueError):self.history_error='history_save_failed';return False
+        except (OSError,ValueError) as failure:
+            from lazybuddy_hongguo.diagnostics import describe
+            self.history_error='history_save_failed';self.history_diagnostic=describe('history_save_failed',stage='history_save',exception=failure);return False
     def request(self, mode, **payload):
         with self.request_guard:return self._request(mode,**payload)
     def _request(self, mode, **payload):
@@ -269,9 +273,11 @@ class Account:
         if self.probe.state!='signed_in' or not self.probe.saved:return
         self.owner=self.probe.uid
         self.name=username(self.probe.client)
-        self.history_error=None
+        self.history_error=None;self.history_diagnostic=None
         try:self.history=load_history(self.owner);self.history_invalid=False
-        except (ValueError,OSError,json.JSONDecodeError):self.history={};self.history_invalid=True
+        except (ValueError,OSError,json.JSONDecodeError) as failure:
+            from lazybuddy_hongguo.diagnostics import describe
+            self.history={};self.history_invalid=True;self.history_diagnostic=describe('history_invalid',stage='history_read',exception=failure)
         self.profile=credentials.read_device(self.owner)
     def call(self, request):
         command=request.get('command')
@@ -290,15 +296,17 @@ class Account:
             if cancelled is None:self.probe.restore()
             else:self.probe.restore(cancelled)
         elif command=='logout':
-            credentials.delete();self.probe.cancel();self.name='';self.owner=None;self.history={};self.favorites=[];self.profile=None;self.favorites_error=None;self.history_error=None;self.sync_error=None;self.sync_diagnostic=None;self.sync_state='idle'
+            credentials.delete();self.probe.cancel();self.name='';self.owner=None;self.history={};self.favorites=[];self.profile=None;self.favorites_error=None;self.favorites_diagnostic=None;self.history_error=None;self.history_diagnostic=None;self.sync_error=None;self.sync_diagnostic=None;self.sync_state='idle'
         elif command in ('favorites','favorite_set'):
             if self.probe.state!='signed_in' or not self.probe.saved:raise ValueError('login_required')
             try:
                 if command=='favorite_set':self.set_favorite(request.get('series'),request.get('favorite'))
                 else:self.read_favorites()
-                self.favorites_error=None
-            except Exception:
+                self.favorites_error=None;self.favorites_diagnostic=None
+            except Exception as failure:
+                from lazybuddy_hongguo.diagnostics import describe
                 self.favorites_error='favorites_sync_failed' if command=='favorite_set' else 'favorites_unavailable'
+                self.favorites_diagnostic=describe(self.favorites_error,stage='favorites',exception=failure)
         elif command=='sync':
             if request.get('flush') is not True and not self.history_invalid:self.sync_error=None;self.sync_diagnostic=None
             if request.get('flush') is not True or any(value.get('synced') is False for value in self.history_copy().values()):
