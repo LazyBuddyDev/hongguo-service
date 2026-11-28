@@ -56,3 +56,7 @@ Web消费者使用[浏览器播放资源API](browser-playback.md)：`playback.op
 ## 结构化失败诊断
 
 0.2.11起服务只返回诊断而不记录日志。同步失败可带`error.diagnostic`；异步取源失败在`playback.status`的`data.diagnostic`保留同一诊断。仅包含白名单上下文/HTTP元数据/有界栈位置，不携带原始异常文本、请求地址或秘密。调用方自行决定日志路径、格式及生命周期，服务没有宿主日志目录配置。
+
+## 异常调用链
+
+进度同步的读取、合并、上传、读回确认及同步锁失败保留原始异常的脱敏堆栈和阶段，不记录异常消息或局部变量。账户快照的`sync_diagnostic`在API账户回复中投影为`diagnostic`，媒体状态的`progress_diagnostic`与`progress_error`关联；显式同步重试、账号变化或退出时一并清除旧诊断。宿主不得用普通媒体诊断替代进度错误的异常堆栈。

@@ -134,7 +134,7 @@ class Service:
             data.update({key:raw.get(key) for key in ('sync_state','sync_error')})
         from .diagnostics import describe
         for field in ('error','favorites_error','sync_error'):
-            if data.get(field):data['diagnostic']=describe(data[field],stage='account')
+            if data.get(field):data['diagnostic']=(raw.get('sync_diagnostic') if field=='sync_error' else None) or describe(data[field],stage='account')
         return data
 
     def handle(self, request):

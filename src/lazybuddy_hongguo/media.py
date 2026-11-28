@@ -289,7 +289,7 @@ class Media:
     def state(self):
         if self.browser:return dict(self.metadata,loading=self.loading,prepared=self.resource is not None,session=self.generation,
                 resource=dict(url=self.resource,mime='video/mp4') if self.resource else None,danmaku=True,suspended=self.suspended,error=self.error,diagnostic=self.diagnostic,
-                progress_error=self.local_error or self.account.sync_error,progress_pending=self.flush_thread is not None)
+                progress_error=self.local_error or self.account.sync_error,progress_diagnostic=getattr(self.account,'sync_diagnostic',None),progress_pending=self.flush_thread is not None)
         try:
             state=self.request('status',{}) if self.process is not None else dict(loaded=False,playing=False,eos=False,position=0,duration=0)
         except Exception as failure:
@@ -300,7 +300,7 @@ class Media:
             self.checkpoint(state);self.stop_resources();self.flush()
             state=dict(state,loaded=False,playing=False)
         return dict(self.metadata,**state)|dict(loading=self.loading,error=self.error or state.get('error'),
-                    producer_pid=self.process.pid if self.process else None,progress_error=self.local_error or self.account.sync_error,
+                    producer_pid=self.process.pid if self.process else None,progress_error=self.local_error or self.account.sync_error,progress_diagnostic=getattr(self.account,'sync_diagnostic',None),
                     progress_pending=self.flush_thread is not None)
 
     def request(self,method,args):

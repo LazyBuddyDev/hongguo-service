@@ -2,6 +2,15 @@ import contextlib,importlib.util,json,math,pathlib,tempfile,unittest,sys,threadi
 from unittest.mock import patch
 from lazybuddy_hongguo.backend import account as a
 class Tests(unittest.TestCase):
+ def test_sync_failure_keeps_original_exception_stack_without_secret_values(self):
+  with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root):
+   account=self.favorite_account()
+   def fail_read(*args):raise ValueError('SECRET_COOKIE')
+   with patch.object(account,'cloud',side_effect=fail_read):account.sync_progress()
+   diagnostic=account.snapshot()['sync_diagnostic']
+   self.assertEqual(diagnostic['stage'],'progress_read')
+   self.assertTrue(any(row['function']=='fail_read' for row in diagnostic['stack']))
+   self.assertNotIn('SECRET_COOKIE',json.dumps(diagnostic))
  def test_progress_readback_must_match_the_full_checkpoint(self):
   for overrides in ({'vid':'124'}, {'last_watch_time':99}, {'current_play_time':9999}):
    with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root,LAZYBUDDY_INSTANCE='default'):
