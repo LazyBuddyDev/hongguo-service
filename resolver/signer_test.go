@@ -80,4 +80,17 @@ func TestTransportSignsExactRequestAndIsolatesSecrets(t *testing.T) {
 	if _, err := wire.Do(context.Background(), request); err == nil || strings.Contains(err.Error(), "SECRET") || hits != 1 {
 		t.Fatal("signer failure leaked or fell back")
 	}
+	if wire.network["upstream_stage"] != "signer" || wire.network["http_status"] != 401 || wire.sourceHost != "127.0.0.1" {
+		t.Fatalf("signer failure attributed to upstream: %v %v", wire.network, wire.sourceHost)
+	}
+	signer.client.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})
+	if _, err := wire.Do(context.Background(), request); err == nil || wire.network["network_kind"] != "timeout" || wire.network["upstream_stage"] != "signer" || hits != 1 {
+		t.Fatalf("signer timeout lost or reached upstream: %v", wire.network)
+	}
+	raw, _ := json.Marshal(wire.network)
+	if strings.Contains(string(raw), "fixture-token") || strings.Contains(string(raw), "device_id") {
+		t.Fatal("signer diagnostic leaked request material")
+	}
 }

@@ -146,6 +146,20 @@ class Tests(unittest.TestCase):
                 self.assertEqual(code(raised.exception),expected)
                 self.assertEqual(run.call_count,1)
 
+    def test_media_preserves_helper_network_diagnostic_without_secret_text(self):
+        import json
+        from unittest.mock import Mock
+        from lazybuddy_hongguo.backend import app_input as media
+        passport=Mock();passport.restore.return_value.confirm.return_value='123'
+        diagnostic=dict(stage='playback',network_kind='timeout',cause_type='signer_unavailable',upstream_stage='signer',source_host='127.0.0.1',body_bytes=0,body_read_ok=False,secret='SECRET')
+        reply=Mock(returncode=1,stdout=json.dumps(dict(ok=False,error='app_source_network_error',diagnostic=diagnostic)).encode())
+        with patch.object(c,'read_device',return_value=PROFILE),patch.object(c,'remember_device'),patch.object(media.pathlib.Path,'is_file',return_value=True),patch.object(media.subprocess,'run',return_value=reply):
+            with self.assertRaises(ValueError) as raised:media.resolve('12345',1,'1080p',{},passport)
+        detail=raised.exception.diagnostic
+        for key in ('network_kind','cause_type','upstream_stage','source_host'):self.assertEqual(detail.get(key),diagnostic[key])
+        self.assertEqual(detail['helper_exit_code'],1)
+        self.assertNotIn('SECRET',json.dumps(detail))
+
     def test_media_and_identity_overlap_without_skipping_final_identity_check(self):
         import json, threading
         from unittest.mock import Mock

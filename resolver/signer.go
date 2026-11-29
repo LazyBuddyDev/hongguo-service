@@ -15,9 +15,10 @@ import (
 )
 
 type signerClient struct {
-	endpoint string
-	token    string
-	client   *http.Client
+	endpoint   string
+	token      string
+	client     *http.Client
+	diagnostic map[string]any
 }
 
 var signatureHeaders = []string{"X-Gorgon", "X-Helios", "X-Medusa", "X-Khronos", "X-Argus", "X-Ladon"}
@@ -36,7 +37,20 @@ func configuredSigner() (*signerClient, error) {
 		client: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-func (s *signerClient) sign(ctx context.Context, upstream *http.Request, body []byte) error {
+func (s *signerClient) sign(ctx context.Context, upstream *http.Request, body []byte) (failure error) {
+	s.diagnostic = nil
+	defer func() {
+		if failure != nil {
+			if s.diagnostic == nil {
+				s.diagnostic = map[string]any{"network_kind": "protocol"}
+			}
+			s.diagnostic["upstream_stage"] = "signer"
+			// Every returned error below is a fixed local code, never upstream text.
+			if _, ok := s.diagnostic["cause_type"]; !ok {
+				s.diagnostic["cause_type"] = failure.Error()
+			}
+		}
+	}()
 	payload, err := json.Marshal(struct {
 		URL  string `json:"url"`
 		Body string `json:"body_hex,omitempty"`
@@ -54,10 +68,12 @@ func (s *signerClient) sign(ctx context.Context, upstream *http.Request, body []
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
+		s.diagnostic = networkDiagnostic(err)
 		return errors.New("signer_unavailable")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		s.diagnostic = map[string]any{"network_kind": "http", "http_status": resp.StatusCode}
 		return errors.New("signer_rejected")
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
@@ -65,6 +81,9 @@ func (s *signerClient) sign(ctx context.Context, upstream *http.Request, body []
 		Headers map[string]string `json:"headers"`
 	}
 	if err != nil || len(raw) > 64<<10 || json.Unmarshal(raw, &result) != nil {
+		if err != nil {
+			s.diagnostic = networkDiagnostic(err)
+		}
 		return errors.New("signer_response_invalid")
 	}
 	headers := http.Header{}

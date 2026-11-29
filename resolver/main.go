@@ -99,6 +99,9 @@ func (t *transport) Do(ctx context.Context, r *sdk.Request) (*sdk.Response, erro
 	}
 	if !registration && t.signer != nil {
 		if err := t.signer.sign(ctx, req, r.Body); err != nil {
+			t.network = t.signer.diagnostic
+			address, _ := url.Parse(t.signer.endpoint)
+			t.sourceHost = address.Hostname()
 			return nil, err
 		}
 	}

@@ -45,11 +45,11 @@ def resolve(series,episode,quality,session,passport,on_error=None,origin=None,wa
         if code=='app_playback_unavailable' and isinstance(diagnostic,dict) and diagnostic.get('stage')=='playback' and diagnostic.get('http_status')==200 and diagnostic.get('body_bytes')==0:
             code='app_source_network_error' if diagnostic.get('body_read_ok') is False else 'app_playback_empty_response'
             from lazybuddy_hongguo.diagnostics import describe
-            detail=describe(code,stage='playback',context=dict(series=series,episode=episode,quality=quality),status=200,body_bytes=0,body_read_ok=diagnostic.get('body_read_ok'),response_meta=diagnostic.get('response_meta'))
+            detail=describe(code,stage='playback',context=dict(series=series,episode=episode,quality=quality),status=200,body_bytes=0,body_read_ok=diagnostic.get('body_read_ok'),response_meta=diagnostic.get('response_meta'),upstream_diagnostic=diagnostic,helper_exit_code=process.returncode)
             failure=ValueError(code);failure.diagnostic=detail;raise failure
         if isinstance(diagnostic,dict) and diagnostic.get('stage') in ('playback','catalog','registration'):
             from lazybuddy_hongguo.diagnostics import describe
-            detail=describe(code,stage=diagnostic['stage'],context=dict(series=series,episode=episode,quality=quality),status=diagnostic.get('http_status'),body_bytes=diagnostic.get('body_bytes'),body_read_ok=diagnostic.get('body_read_ok'),response_meta=diagnostic.get('response_meta'))
+            detail=describe(code,stage=diagnostic['stage'],context=dict(series=series,episode=episode,quality=quality),status=diagnostic.get('http_status'),body_bytes=diagnostic.get('body_bytes'),body_read_ok=diagnostic.get('body_read_ok'),response_meta=diagnostic.get('response_meta'),upstream_diagnostic=diagnostic,helper_exit_code=process.returncode)
         failure=ValueError(code if isinstance(code,str) and code in MEDIA_CODES else 'app_source_unavailable')
         if isinstance(diagnostic,dict) and diagnostic.get('stage') in ('playback','catalog','registration'):failure.diagnostic=detail
         raise failure
