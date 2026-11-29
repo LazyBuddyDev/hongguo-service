@@ -183,6 +183,19 @@ class ProtocolTests(unittest.TestCase):
         reply=service.handle(dict(version=1,id='sync',method='progress.sync'))
         self.assertEqual(reply['error']['code'],'player_busy')
 
+    def test_handoff_sync_requires_the_suspended_session(self):
+        class Media:
+            def call(self,method,args):return dict(prepared=True,suspended=True,session=7)
+        service=Service(Backend)
+        service.media=Media()
+        def call(method,**args):return service.handle(dict(version=1,id='test',method=method,args=args))
+        self.assertTrue(call('account.status')['data']['progress_handoff'])
+        self.assertEqual(call('progress.sync',automatic=True,handoff=True,session=8)['error']['code'],'player_busy')
+        self.assertEqual(call('progress.sync',automatic=True,session=7)['error']['code'],'invalid_request')
+        self.assertEqual(call('progress.sync',automatic=True,handoff=True,session=7)['data']['operation'],'pending')
+        service.operation[0].join(2)
+        self.assertEqual(call('account.status')['data']['operation_method'],'progress.sync')
+
 
 if __name__ == '__main__':
     unittest.main()

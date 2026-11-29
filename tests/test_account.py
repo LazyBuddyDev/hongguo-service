@@ -55,9 +55,37 @@ class Tests(unittest.TestCase):
    self.assertEqual(response['favorites_error'],'favorites_sync_failed');request.assert_called_once_with('favorites')
  def test_explicit_sync_can_retry_but_final_flush_does_not_reset_a_failure(self):
   account=self.favorite_account();account.sync_error='progress_sync_failed'
-  with patch.object(account,'sync_progress') as sync:
+  with patch.object(account,'_sync_progress') as sync,patch.object(a,'acquire') as lock:
+   lock.return_value.__enter__.return_value=True
    account.call(dict(command='sync',flush=True));self.assertEqual(account.sync_error,'progress_sync_failed');sync.assert_not_called()
    account.call(dict(command='sync'));sync.assert_called_once();self.assertIsNone(account.sync_error)
+ def test_automatic_refresh_coalesces_recent_reads_and_backs_off_after_failure(self):
+  with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root):
+   account=self.favorite_account()
+   with patch.object(a.time,'monotonic',return_value=10) as clock,patch.object(account,'cloud',return_value={'code':0,'video_data':[]}) as cloud:
+    account.call(dict(command='sync',automatic=True))
+    account.call(dict(command='sync',automatic=True))
+    self.assertEqual(cloud.call_count,1)
+    cloud.side_effect=ValueError('rejected')
+    account.call(dict(command='sync',automatic=True,handoff=True))
+    self.assertEqual(cloud.call_count,2)
+    cloud.side_effect=None
+    clock.return_value=309
+    account.call(dict(command='sync',automatic=True,handoff=True))
+    self.assertEqual(cloud.call_count,2)
+    clock.return_value=310
+    account.call(dict(command='sync',automatic=True,handoff=True))
+    self.assertEqual([call.args[0] for call in cloud.call_args_list],['progress_read']*3)
+    self.assertIsNone(account.sync_error)
+ def test_suspended_handoff_reads_once_without_uploading_pending_progress(self):
+  with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root,LAZYBUDDY_PROGRESS_REAL='1'):
+   account=self.favorite_account()
+   account.history={'12345':dict(episode=1,time=2.,updated=100.,synced=False,item='12346',duration=30.,count=3)}
+   account.pause_writes()
+   with patch.object(account,'cloud',return_value={'code':0,'video_data':[]}) as cloud:
+    account.call(dict(command='sync',automatic=True,handoff=True,session=1))
+   cloud.assert_called_once_with('progress_read')
+   self.assertFalse(account.history['12345']['synced'])
  def test_stale_service_cannot_overwrite_another_services_newer_checkpoint(self):
   with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root):
    older=self.favorite_account();newer=self.favorite_account()
@@ -117,6 +145,8 @@ class Tests(unittest.TestCase):
    x.call({'command':'sync','flush':True});sync.assert_not_called()
    x.call({'command':'sync'});self.assertEqual(sync.call_count,1)
    x.history['12345']['synced']=False
+   x.call({'command':'sync','flush':True});self.assertEqual(sync.call_count,1)
+   x.history['12345'].update(item='12346',duration=30.,count=1)
    x.call({'command':'sync','flush':True});self.assertEqual(sync.call_count,2)
  def test_shelf_requires_real_schema_and_preserves_ids(self):
   row={'series_id':'7696437705822981182','series_title':'示例','series_cover_url':'https://p3-novel.byteimg.com/a','episode_cnt':222}

@@ -1,11 +1,12 @@
 """Product account bridge. Only private pipes carry commands; no credentials leave here."""
-import copy, hashlib, json, math, os, pathlib, threading
+import copy, hashlib, json, math, os, pathlib, threading, time
 from . import credentials
 from lazybuddy_hongguo.jobs import run as run_helper
 from . import passport
 from .lease import acquire
 
 HISTORY_LIMIT=1024*1024
+PROGRESS_REFRESH_SECONDS=300
 
 def username(client):
     return client.name if client and isinstance(getattr(client,'name',None),str) and client.name else '红果用户'
@@ -107,6 +108,7 @@ class Account:
         self.history_guard=threading.RLock();self.request_guard=threading.Lock();self.sync_guard=threading.Lock()
         self.lifecycle_guard=threading.Lock()
         self.stopping=False;self.lifecycle_epoch=0;self.write_epoch=None;self.write_pending=False
+        self.progress_refresh=None
         self.probe=passport.Probe(persist=True); self.name=''; self.history={}; self.owner=None; self.profile=None; self.favorites=[]; self.favorites_error=None;self.favorites_diagnostic=None; self.history_invalid=False; self.history_error=None;self.history_diagnostic=None; self.sync_state='idle'; self.sync_error=None;self.sync_diagnostic=None; self.cloud_count=0
     def snapshot(self):
         p=self.probe
@@ -211,18 +213,24 @@ class Account:
                 self.read_favorites()
                 if any(row['id']==series for row in self.favorites)!=add:raise ValueError('favorites_not_confirmed')
             finally:self.end_write()
-    def sync_progress(self, epoch=None):
+    def sync_progress(self, epoch=None, *, automatic=False, handoff=False, read_only=False, flush=False, retry=False):
         if epoch is None:epoch=self.lifecycle_epoch
         with self.sync_guard:
-            if self.stopping or epoch!=self.lifecycle_epoch or self.probe.state!='signed_in' or not self.probe.saved:return
+            if (self.stopping and not read_only) or epoch!=self.lifecycle_epoch or self.probe.state!='signed_in' or not self.probe.saved:return
+            if automatic and self.progress_refresh:
+                owner, completed, failed=self.progress_refresh
+                if owner==self.probe.uid and (failed or not handoff) and time.monotonic()-completed<PROGRESS_REFRESH_SECONDS:return
+            if flush and (self.sync_error or not self.pending_progress()):return
+            if retry and not self.history_invalid:self.sync_error=None;self.sync_diagnostic=None
             try:
                 with acquire(history_path(self.probe.uid).with_suffix('.sync-lock')) as locked:
-                    if locked:return self._sync_progress(epoch)
+                    if locked:return self._sync_progress(epoch,read_only=read_only)
                     self.sync_state='pending'
             except OSError as error:
                 from lazybuddy_hongguo.diagnostics import describe
                 self.sync_error='progress_sync_failed';self.sync_state='failed';self.sync_diagnostic=describe(self.sync_error,stage='progress_lock',exception=error)
-    def _sync_progress(self,epoch):
+                self.progress_refresh=(self.probe.uid,time.monotonic(),True)
+    def _sync_progress(self,epoch,*,read_only=False):
         if self.history_invalid or self.sync_error or self.probe.state!='signed_in' or not self.probe.saved:return
         owner=self.probe.uid
         initial={series:value for series,value in self.history_copy().items() if value.get('synced') is False}
@@ -240,6 +248,10 @@ class Account:
                     elif local.get('synced') is False and confirmed_checkpoint(value,local):local['synced']=True
                 if not self.save_history(proposed):return
                 pending=[(series,value.copy()) for series,value in self.history.items() if initial.get(series)==value and uploadable(value)]
+                self.progress_refresh=(owner,time.monotonic(),False)
+            if read_only:
+                self.sync_state='pending' if self.pending_progress() else 'synced'
+                return
             writable=os.environ.get('LAZYBUDDY_PROGRESS_REAL','1' if os.environ.get('LAZYBUDDY_INSTANCE','default')=='default' else '0')=='1'
             if pending and not writable:self.sync_state='read_only';return
             for series,value in pending:
@@ -262,10 +274,12 @@ class Account:
                 finally:self.end_write()
             self.sync_state='pending' if any(value.get('synced') is False for value in self.history_copy().values()) else 'synced'
         except Exception as error:
+            if self.probe.uid!=owner or (read_only and epoch!=self.lifecycle_epoch):return
             from lazybuddy_hongguo.diagnostics import describe
             self.sync_error='progress_sync_failed';self.sync_state='failed';self.sync_diagnostic=describe(self.sync_error,stage=stage,exception=error)
+            self.progress_refresh=(owner,time.monotonic(),True)
     def pending_progress(self):
-        with self.history_guard:return not self.history_invalid and any(value.get("synced") is False for value in self.history.values())
+        with self.history_guard:return not self.history_invalid and any(value.get("synced") is False and uploadable(value) for value in self.history.values())
     def current_identity(self,owner):
         record=credentials.read()
         return (record is not None and record['uid']==owner and self.probe.uid==owner
@@ -291,6 +305,7 @@ class Account:
             else:self.probe.restore(cancelled)
         elif command=='login':
             credentials.require_scope()
+            self.progress_refresh=None
             self.probe.cancel(); self.probe=passport.Probe(persist=True); self.probe.start()
         elif command=='cancel':
             self.probe.cancel();self.probe.saved=False
@@ -298,6 +313,7 @@ class Account:
             if cancelled is None:self.probe.restore()
             else:self.probe.restore(cancelled)
         elif command=='logout':
+            self.progress_refresh=None
             credentials.delete();self.probe.cancel();self.name='';self.owner=None;self.history={};self.favorites=[];self.profile=None;self.favorites_error=None;self.favorites_diagnostic=None;self.history_error=None;self.history_diagnostic=None;self.sync_error=None;self.sync_diagnostic=None;self.sync_state='idle'
         elif command in ('favorites','favorite_set'):
             if self.probe.state!='signed_in' or not self.probe.saved:raise ValueError('login_required')
@@ -310,9 +326,10 @@ class Account:
                 self.favorites_error='favorites_sync_failed' if command=='favorite_set' else 'favorites_unavailable'
                 self.favorites_diagnostic=describe(self.favorites_error,stage='favorites',exception=failure)
         elif command=='sync':
-            if request.get('flush') is not True and not self.history_invalid:self.sync_error=None;self.sync_diagnostic=None
-            if request.get('flush') is not True or any(value.get('synced') is False for value in self.history_copy().values()):
-                self.sync_progress(request.get('epoch'))
+            flush=request.get('flush',False)
+            if not flush or (not self.sync_error and self.pending_progress()):
+                self.sync_progress(request.get('epoch'),automatic=request.get('automatic',False),
+                    handoff=request.get('handoff',False),read_only=request.get('session') is not None,flush=flush,retry=not flush)
         elif command=='progress':
             if self.history_invalid:return self.snapshot()
             if self.probe.state!='signed_in' or not self.probe.saved: raise ValueError('login_required')

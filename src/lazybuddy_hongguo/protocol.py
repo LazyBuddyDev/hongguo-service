@@ -130,6 +130,7 @@ class Service:
         for row in raw.get('favorites',[]):
             if row.get('cover'):self.covers[row['id']]=row['cover']
         data={key:raw.get(key) for key in ('state','name','error','favorites_error','operation','operation_method')}
+        data['progress_handoff']=True
         data['qr_png']=base64.b64encode(bytes(raw.get('qr') or b'')).decode('ascii')
         data['favorites']=[{**{key:row.get(key) for key in ('id','title','episodes')},'has_cover':bool(row.get('cover'))} for row in raw.get('favorites',[])]
         if method.startswith('progress.') or raw.get('operation_method')=='progress.sync':
@@ -240,8 +241,14 @@ class Service:
                 return error(code(failure),failure)
         if method not in commands:
             return error('unknown_method')
-        allowed = {'series', 'favorite'} if method == 'favorites.set' else set()
+        allowed = {'series', 'favorite'} if method == 'favorites.set' else {'automatic','handoff','session'} if method=='progress.sync' else set()
         if set(args) - allowed:
+            return error('invalid_request')
+        if method=='progress.sync' and (
+            any(type(args[key]) is not bool for key in ('automatic','handoff') if key in args)
+            or (args.get('handoff') and not args.get('automatic'))
+            or ('session' in args and (not args.get('handoff') or type(args['session']) is not int or args['session']<1))
+        ):
             return error('invalid_request')
         if method == 'favorites.set':
             series = args.get('series')
@@ -275,9 +282,14 @@ class Service:
                 if method!='account.restore':self.cancel_work()
             if self.account is None:
                 self.account = self.account_factory()
-            if method == 'progress.sync' and self.media is not None:
-                media=self.media.call('media.status', {})
-                if media.get('playing') or media.get('loading') or media.get('prepared'):return error('player_busy')
+            if method=='progress.sync':
+                session=args.get('session')
+                media=self.media.call('media.status', {}) if self.media is not None else {}
+                if session is not None:
+                    if not media.get('suspended') or media.get('session')!=session or media.get('loading'):
+                        return error('player_busy')
+                elif media.get('playing') or media.get('loading') or media.get('prepared'):
+                    return error('player_busy')
             if raw is None:
                 if method in ('favorites.read','favorites.set','progress.sync'):
                     if self.last_account.get('state')!='signed_in':return error('login_required')

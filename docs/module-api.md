@@ -14,7 +14,7 @@ stdin每行一个UTF-8请求，如`{"version":1,"id":"h1","method":"health","arg
 | `favorites.read` | 无 | pending事务，之后返回官方确认的`favorites` |
 | `favorites.set` | 十进制字符串`series`、布尔`favorite` | pending事务，之后返回官方读回或`favorites_error` |
 | `progress.read` | 无 | 账号隔离的`history`与同步状态 |
-| `progress.sync` | 无 | pending事务，之后返回`history`、`sync_state`、`sync_error` |
+| `progress.sync` | 可选 `automatic`、`handoff`、`session` | pending事务，之后返回`history`、`sync_state`、`sync_error` |
 | `cover.read` | 已知字符串`series` | `series`、`width`、`height`、Base64 `rgba` |
 | `work.begin` | `method`、`args`，支持搜索、封面、账号恢复及取消扫码 | 整数`job` |
 | `work.status` | 整数`job` | `pending: true`或一次性`reply`，后者包含原业务回复 |
@@ -40,6 +40,8 @@ stdin每行一个UTF-8请求，如`{"version":1,"id":"h1","method":"health","arg
 ## 观看进度
 
 历史按账号原子保存，以字符串剧 ID 为索引，包含`episode`、秒数`time`与Unix秒`updated`。恢复账号读取本地快照，可见客户端按需显式同步云端。开始播放直接使用已有快照。云端合并按更新时间，包括较新的回退，不按最大集号或位置。播放/加载期间主动云同步可能返回`player_busy`。
+
+0.2.27 起，账户回复以 `progress_handoff: true` 声明自动同步参数。普通 `automatic: true` 请求复用 5 分钟内成功的读取。离开内容页至少 30 秒后，客户端可加 `handoff: true` 刷新，失败后的 5 分钟退避仍有效。附带 `session` 时只允许对应的已暂停 Web 媒体会话，合并云端记录但不上传。无参数请求可立即显式重试。
 
 检查点只使用真实帧位置和已验证的分集标识。播放中保存本地，暂停、隐藏或离开时使用已提交的最终检查点收尾，无变化时不重复提交。旧上传不能把较新的断点标为已同步，云端读取失败或不完整时保留本地文件。回读必须匹配分集资源ID、集号、位置及服务端精度下的时间戳才确认上传。历史最大1 MiB，超限时优先移除最早的已确认或旧版记录，保留待上传项。测试使用独立凭据空间及合成响应。真实验证分别确认账号、媒体目录、单集权限、收藏及进度同步。
 
