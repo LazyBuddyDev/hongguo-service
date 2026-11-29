@@ -2,6 +2,13 @@ import contextlib,importlib.util,json,math,pathlib,tempfile,unittest,sys,threadi
 from unittest.mock import patch
 from lazybuddy_hongguo.backend import account as a
 class Tests(unittest.TestCase):
+ def test_remote_position_must_be_present_and_explicit_zero_is_valid(self):
+  row=dict(series_id='12345',vid='12346',vid_index=3,episode_count=5,last_watch_time=1700000000000,current_total_time=60000)
+  with self.assertRaisesRegex(ValueError,'progress_invalid'):
+   a.progress_rows({'code':0,'video_data':[row]})
+  for milliseconds in (0,21625):
+   record=a.progress_rows({'code':0,'video_data':[dict(row,current_play_time=milliseconds)]})['12345']
+   self.assertEqual((record['episode'],record['time'],record['updated']),(3,milliseconds/1000,1700000000))
  def test_local_resume_offer_revalidates_cloud_and_never_replays(self):
   for scenario,expected in [('success','synced'),('changed','changed'),('expired','expired'),('upload','failed'),('confirm','failed'),('isolated','unavailable')]:
    with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root,LAZYBUDDY_PROGRESS_REAL='0' if scenario=='isolated' else '1'):

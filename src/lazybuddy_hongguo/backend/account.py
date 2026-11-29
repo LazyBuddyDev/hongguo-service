@@ -75,7 +75,7 @@ def progress_rows(raw):
         item=str(row.get('vid') or '')
         if not all(v.isascii() and v.isdecimal() and 1<=len(v)<=32 and int(v)>0 for v in (series,item)):raise ValidationError('progress_invalid')
         stamp=row.get('last_watch_time')
-        watched=row.get('current_play_time',0);duration=row.get('current_total_time',0)
+        watched=row.get('current_play_time');duration=row.get('current_total_time',0)
         if any(type(value) not in (int,float) for value in (stamp,watched,duration)):
             raise ValidationError('progress_invalid')
         try:
