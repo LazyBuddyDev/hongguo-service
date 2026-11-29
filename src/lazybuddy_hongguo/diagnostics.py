@@ -4,6 +4,16 @@ from datetime import datetime,timezone
 from pathlib import Path
 from .errors import MEDIA_CODES
 SERVICE_CODES={'history_save_failed','history_invalid','progress_save_failed','service_started','invalid_request','unsupported_version','suspend_failed','search_unavailable','search_failed','cover_unavailable','cover_failed','media_unavailable','unknown_method','invalid_favorite','account_request_failed','favorites_unavailable','favorites_sync_failed','progress_sync_failed','credential_save_failed','login_step_failed','saved_session_read_failed'}
+UPSTREAM_KINDS={'unknown','auth','rate_limited','content_gone','param','challenge','client_rejected','device_rejected','end_of_list','http','empty_response','invalid_response'}
+VALIDATION_REASONS={'account_response_invalid','account_rejected','progress_rejected','progress_invalid','progress_incomplete','progress_not_confirmed','favorites_rejected','favorites_invalid','favorites_incomplete','favorites_not_confirmed'}
+
+class ValidationError(ValueError):
+    def __init__(self,reason,diagnostic=None,business_code=None):
+        super().__init__(reason)
+        self.diagnostic=dict(diagnostic) if isinstance(diagnostic,dict) else {}
+        self.diagnostic['validation_reason']=reason
+        if type(business_code) is int and business_code!=0:
+            self.diagnostic['upstream_business_code']=business_code
 
 def host(url):
     try:
@@ -88,6 +98,11 @@ def describe(event,*,stage,context=None,status=None,hop=None,source=None,target=
         if type(raw.get('body_read_ok')) is bool:row['body_read_ok']=raw['body_read_ok']
         if raw.get('response_meta'):row['response_meta']=safe_response_meta(raw['response_meta'])
         if isinstance(raw.get('upstream_code'),str) and raw['upstream_code'] in MEDIA_CODES:row['upstream_code']=raw['upstream_code']
+        for key,allowed in [('upstream_kind',UPSTREAM_KINDS),('validation_reason',VALIDATION_REASONS)]:
+            item=raw.get(key)
+            if isinstance(item,str) and item in allowed:row[key]=item
+        number=raw.get('upstream_business_code')
+        if type(number) is int and number!=0 and -(2**31)<=number<2**31:row['upstream_business_code']=number
     return row
 
 def failure(event,**details):

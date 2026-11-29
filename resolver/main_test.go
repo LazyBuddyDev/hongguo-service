@@ -18,6 +18,44 @@ import (
 
 type roundTrip func(*http.Request) (*http.Response, error)
 
+func TestProgressBusinessDiagnostic(t *testing.T) {
+	store := memstore.New()
+	store.Save(context.Background(), &sdk.DeviceProfile{DeviceID: "12345", InstallID: "12346", TTReq: "fixture"})
+	for _, row := range []struct {
+		body string
+		kind string
+		code any
+	}{
+		{`{"code":112,"message":"SECRET_BODY","other":"SECRET_QUERY"}`, "client_rejected", 112},
+		{`{"code":"auth_required","message":"SECRET_BODY"}`, "auth", nil},
+		{"", "empty_response", nil},
+	} {
+		wire := &transport{client: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(row.body))}, nil
+		})}}
+		client, err := sdk.NewClient(sdk.Options{Transport: wire, ProfileStore: store, RetryAttempts: 1, DeviceResets: sdk.Int(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.BriefDockReadProgress(context.Background())
+		if err == nil {
+			t.Fatal("expected SDK failure")
+		}
+		detail := wire.diagnostic(err)
+		if detail["stage"] != "progress_read" || detail["http_status"] != 200 ||
+			detail["upstream_kind"] != row.kind || detail["upstream_business_code"] != row.code {
+			t.Fatalf("unexpected progress diagnostic: %+v", detail)
+		}
+		encoded, err := json.Marshal(detail)
+		if err != nil || strings.Contains(string(encoded), "SECRET") {
+			t.Fatal("diagnostic contains private response data")
+		}
+		if row.code != nil {
+			t.Logf("progress diagnostic fixture: %s", encoded)
+		}
+	}
+}
+
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDanmakuFollowsEmptyWindowsAndDeduplicates(t *testing.T) {

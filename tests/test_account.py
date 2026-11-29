@@ -22,6 +22,7 @@ class Tests(unittest.TestCase):
      x.sync_progress()
     self.assertFalse(a.load_history('123')['12345']['synced'])
     self.assertEqual(x.sync_state,'failed')
+    self.assertEqual(x.sync_diagnostic['validation_reason'],'progress_not_confirmed')
  def test_quiescing_allows_accepted_write_readback_and_skips_next_upload(self):
   with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root,LAZYBUDDY_INSTANCE='default'):
    x=self.favorite_account();checkpoint=dict(episode=1,time=10.,updated=200.,item='12346',duration=30.,count=2,synced=False)

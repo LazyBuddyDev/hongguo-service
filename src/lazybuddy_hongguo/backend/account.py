@@ -2,6 +2,7 @@
 import copy, hashlib, json, math, os, pathlib, threading, time
 from . import credentials
 from lazybuddy_hongguo.jobs import run as run_helper
+from lazybuddy_hongguo.diagnostics import ValidationError
 from . import passport
 from .lease import acquire
 
@@ -31,52 +32,58 @@ def valid_progress(v):
         and type(v.get('updated')) in (int,float) and math.isfinite(v['updated']) and v['updated']>=0)
 
 def parse_favorites(raw):
-    if not isinstance(raw,dict) or raw.get('code')!=0: raise ValueError('favorites_rejected')
+    if not isinstance(raw,dict) or raw.get('code')!=0: raise ValidationError('favorites_rejected')
     data=raw.get('data')
-    if not isinstance(data,dict) or 'video_shelf_info' not in data: raise ValueError('favorites_invalid')
+    if not isinstance(data,dict) or 'video_shelf_info' not in data: raise ValidationError('favorites_invalid')
     rows=data['video_shelf_info']
     if rows is None: rows=[]
-    if not isinstance(rows,list) or len(rows)>5000: raise ValueError('favorites_invalid')
+    if not isinstance(rows,list) or len(rows)>5000: raise ValidationError('favorites_invalid')
     for envelope in (raw,data):
         for key in ('has_more','hasMore'):
-            if key in envelope and envelope[key] not in (False,0):raise ValueError('favorites_incomplete')
+            if key in envelope and envelope[key] not in (False,0):raise ValidationError('favorites_incomplete')
         for key in ('next_cursor','nextCursor','next_offset','nextOffset'):
-            if key in envelope and envelope[key] not in (None,'',0,'0'):raise ValueError('favorites_incomplete')
+            if key in envelope and envelope[key] not in (None,'',0,'0'):raise ValidationError('favorites_incomplete')
         if 'total' in envelope and (type(envelope['total']) is not int or envelope['total']>len(rows) or envelope['total']<0):
-            raise ValueError('favorites_incomplete')
+            raise ValidationError('favorites_incomplete')
     result=[]; seen=set()
     for row in rows:
-        if not isinstance(row,dict): raise ValueError('favorites_invalid')
+        if not isinstance(row,dict): raise ValidationError('favorites_invalid')
         video=row.get('video_data') or row
         ident=str(video.get('series_id') or row.get('series_id') or row.get('book_id') or '')
-        if not ident.isascii() or not ident.isdecimal() or not 1<=len(ident)<=32 or int(ident)==0: raise ValueError('favorites_invalid')
+        if not ident.isascii() or not ident.isdecimal() or not 1<=len(ident)<=32 or int(ident)==0: raise ValidationError('favorites_invalid')
         if ident in seen:continue
         seen.add(ident)
         title=row.get('series_title') or video.get('title') or row.get('book_name') or '未命名短剧'
         cover=row.get('series_cover_url') or video.get('cover') or video.get('cover_url') or video.get('thumb_url') or row.get('thumb_url')
         count=video.get('episode_cnt') or video.get('episode_count') or row.get('episode_cnt')
         count=int(count) if str(count or '').isdecimal() else None
-        if not isinstance(title,str) or len(title)>256:raise ValueError('favorites_invalid')
+        if not isinstance(title,str) or len(title)>256:raise ValidationError('favorites_invalid')
         result.append(dict(id=ident,title=title,introduction='',episodes=count,url='https://hongguoduanju.com/detail?series_id='+ident,cover=cover if isinstance(cover,str) and len(cover)<=2048 else None))
     return result
 
 def progress_rows(raw):
-    if not isinstance(raw,dict) or raw.get('code')!=0:raise ValueError('progress_rejected')
+    if not isinstance(raw,dict) or raw.get('code')!=0:raise ValidationError('progress_rejected')
     rows=raw.get('video_data')
     if rows is None and isinstance(raw.get('data'),dict):rows=raw['data'].get('video_data')
-    if not isinstance(rows,list) or len(rows)>=500:raise ValueError('progress_incomplete')
+    if not isinstance(rows,list):raise ValidationError('progress_invalid')
+    if len(rows)>=500:raise ValidationError('progress_incomplete')
     result={}
     for row in rows:
-        if not isinstance(row,dict):raise ValueError('progress_invalid')
+        if not isinstance(row,dict):raise ValidationError('progress_invalid')
         series=str(row.get('series_id') or row.get('book_id') or '')
         item=str(row.get('vid') or '')
-        if not all(v.isascii() and v.isdecimal() and 1<=len(v)<=32 and int(v)>0 for v in (series,item)):raise ValueError('progress_invalid')
+        if not all(v.isascii() and v.isdecimal() and 1<=len(v)<=32 and int(v)>0 for v in (series,item)):raise ValidationError('progress_invalid')
         stamp=row.get('last_watch_time')
-        if type(stamp) not in (int,float):raise ValueError('progress_invalid')
-        value=dict(episode=row.get('vid_index'),time=row.get('current_play_time',0)/1000.,
-            duration=row.get('current_total_time',0)/1000.,updated=stamp/1000. if stamp>100000000000 else stamp,
-            item=item,count=row.get('episode_count'),synced=True)
-        if not valid_progress(value) or type(value['count']) is not int or value['count']<value['episode']:raise ValueError('progress_invalid')
+        watched=row.get('current_play_time',0);duration=row.get('current_total_time',0)
+        if any(type(value) not in (int,float) for value in (stamp,watched,duration)):
+            raise ValidationError('progress_invalid')
+        try:
+            value=dict(episode=row.get('vid_index'),time=watched/1000.,
+                duration=duration/1000.,updated=stamp/1000. if stamp>100000000000 else stamp,
+                item=item,count=row.get('episode_count'),synced=True)
+        except OverflowError as error:
+            raise ValidationError('progress_invalid') from error
+        if not valid_progress(value) or type(value['count']) is not int or value['count']<value['episode']:raise ValidationError('progress_invalid')
         if series not in result or value['updated']>result[series]['updated']:result[series]=value
     return result
 
@@ -162,8 +169,13 @@ class Account:
             raise ValueError('account_suspended')
         from lazybuddy_hongguo.signer import local
         result=run_helper([str(helper)],input=json.dumps(request).encode(),timeout=25,memory_limit=512*1024*1024,env=local.environment())
-        if len(result.stdout)>2*1024*1024:raise ValueError('account_response_invalid')
-        response=json.loads(result.stdout)
+        invalid=ValidationError('account_response_invalid',{'stage':mode,'helper_exit_code':result.returncode})
+        if len(result.stdout)>2*1024*1024:raise invalid
+        try:
+            response=json.loads(result.stdout)
+        except (ValueError,RecursionError) as error:
+            raise invalid from error
+        if not isinstance(response,dict):raise invalid
         if result.returncode or not response.get('ok'):
             from lazybuddy_hongguo.diagnostics import failure
             raise failure('account_request_failed',stage='account_helper',helper_exit_code=result.returncode,upstream_code=response.get('error'),upstream_diagnostic=response.get('diagnostic'))
@@ -174,15 +186,20 @@ class Account:
     def cloud(self, mode, progress=None):
         response=self.request(mode,**({'progress':progress} if progress is not None else {}))
         raw=response.get('progress')
-        self.require_success(raw)
+        self.require_success(raw,response.get('diagnostic'))
         return raw
     @staticmethod
-    def require_success(raw):
-        if not isinstance(raw,dict) or raw.get('code')!=0 or raw.get('error_code',0)!=0:raise ValueError('account_rejected')
-        if isinstance(raw.get('data'),dict) and raw['data'].get('error_code',0)!=0:raise ValueError('account_rejected')
+    def require_success(raw,diagnostic=None):
+        if not isinstance(raw,dict):raise ValidationError('account_response_invalid',diagnostic)
+        data=raw.get('data')
+        codes=(raw.get('code'),raw.get('error_code',0),data.get('error_code',0) if isinstance(data,dict) else 0)
+        if any(code!=0 for code in codes):
+            number=next((code for code in codes if type(code) is int and code!=0),None)
+            raise ValidationError('account_rejected',diagnostic,number)
     def read_favorites(self):
-        raw=self.request('favorites').get('shelf')
-        self.require_success(raw)
+        response=self.request('favorites')
+        raw=response.get('shelf')
+        self.require_success(raw,response.get('diagnostic'))
         self.favorites=parse_favorites(raw)
     def pause_writes(self):
         with self.lifecycle_guard:
@@ -209,9 +226,10 @@ class Account:
         if any(row['id']==series for row in self.favorites)!=add:
             if not self.begin_write(epoch):raise ValueError('account_suspended')
             try:
-                self.require_success(self.request('favorite_set',series=series,favorite=add).get('shelf'))
+                response=self.request('favorite_set',series=series,favorite=add)
+                self.require_success(response.get('shelf'),response.get('diagnostic'))
                 self.read_favorites()
-                if any(row['id']==series for row in self.favorites)!=add:raise ValueError('favorites_not_confirmed')
+                if any(row['id']==series for row in self.favorites)!=add:raise ValidationError('favorites_not_confirmed')
             finally:self.end_write()
     def sync_progress(self, epoch=None, *, automatic=False, handoff=False, read_only=False, flush=False, retry=False):
         if epoch is None:epoch=self.lifecycle_epoch
@@ -265,7 +283,7 @@ class Account:
                     self.cloud('progress_upload',wire)
                     stage='progress_confirm'
                     confirmed=progress_rows(self.cloud('progress_read')).get(series)
-                    if not confirmed_checkpoint(confirmed,value):raise ValueError('progress_not_confirmed')
+                    if not confirmed_checkpoint(confirmed,value):raise ValidationError('progress_not_confirmed')
                     with self.history_guard:
                         if self.probe.uid!=owner:return
                         if self.history.get(series)==value:

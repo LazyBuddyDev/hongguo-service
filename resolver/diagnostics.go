@@ -5,10 +5,43 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"math"
 	"net"
 	"reflect"
 	"syscall"
+
+	"github.com/beilunyang/openhongguo/sdk"
 )
+
+var errInvalidAccountResponse = errors.New("invalid_account_response")
+
+func (t *transport) diagnostic(err error) map[string]any {
+	detail := map[string]any{"stage": t.stage, "http_status": t.status, "body_bytes": t.bytes,
+		"body_read_ok": t.readOK, "response_meta": t.responseMeta, "source_host": t.sourceHost}
+	for key, value := range t.network {
+		detail[key] = value
+	}
+	var code *sdk.CodeError
+	var api *sdk.APIError
+	switch {
+	case errors.As(err, &code):
+		detail["upstream_kind"] = code.Kind.String()
+		if code.Code != 0 && code.Code >= math.MinInt32 && code.Code <= math.MaxInt32 {
+			detail["upstream_business_code"] = code.Code
+		}
+	case errors.Is(err, sdk.ErrAuthenticationRequired):
+		detail["upstream_kind"] = "auth"
+	case errors.Is(err, sdk.ErrRateLimited):
+		detail["upstream_kind"] = "rate_limited"
+	case errors.As(err, &api):
+		detail["upstream_kind"] = "http"
+	case errors.Is(err, sdk.ErrAnonymousLimited):
+		detail["upstream_kind"] = "empty_response"
+	case errors.Is(err, errInvalidAccountResponse):
+		detail["upstream_kind"] = "invalid_response"
+	}
+	return detail
+}
 
 // Only types, categories and numbers cross the helper boundary.
 func networkDiagnostic(err error) map[string]any {

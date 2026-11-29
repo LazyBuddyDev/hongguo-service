@@ -81,6 +81,14 @@ func (t *transport) Do(ctx context.Context, r *sdk.Request) (*sdk.Response, erro
 	t.status, t.bytes, t.readOK = 0, 0, false
 	t.responseMeta = nil
 	switch u.Path {
+	case "/reading/bookapi/read_progress/list/v1/":
+		t.stage = "progress_read"
+	case "/reading/bookapi/read_progress/upload/v1/":
+		t.stage = "progress_upload"
+	case "/reading/bookapi/bookshelf/video/info/v1/":
+		t.stage = "favorites_read"
+	case "/reading/bookapi/bookshelf/video/update/v1/":
+		t.stage = "favorites_write"
 	case "/service/2/device_register/":
 		t.stage = "registration"
 	case "/novel/player/video_detail/v1/":
@@ -285,13 +293,17 @@ func resolve(input request) (result map[string]any, err error) {
 		return nil, err
 	}
 	defer func() {
-		if err != nil {
-			result = map[string]any{"stage": wire.stage, "diagnostic": map[string]any{"stage": wire.stage, "http_status": wire.status, "body_bytes": wire.bytes, "body_read_ok": wire.readOK, "response_meta": wire.responseMeta}}
-			detail := result["diagnostic"].(map[string]any)
-			detail["source_host"] = wire.sourceHost
-			for key, value := range wire.network {
-				detail[key] = value
+		for _, key := range []string{"shelf", "progress"} {
+			if raw, ok := result[key].(json.RawMessage); ok {
+				if !json.Valid(raw) {
+					err = errInvalidAccountResponse
+				} else {
+					result["diagnostic"] = wire.diagnostic(nil)
+				}
 			}
+		}
+		if err != nil {
+			result = map[string]any{"stage": wire.stage, "diagnostic": wire.diagnostic(err)}
 		}
 	}()
 	client, err := sdk.NewClient(sdk.Options{Transport: wire, ProfileStore: store, RetryAttempts: 1, DeviceResets: sdk.Int(0)})
@@ -311,10 +323,6 @@ func resolve(input request) (result map[string]any, err error) {
 		raw, err := client.BriefDockVideoShelf(ctx)
 		if err != nil {
 			return nil, err
-		}
-		var value map[string]json.RawMessage
-		if json.Unmarshal(raw, &value) != nil {
-			return nil, errors.New("favorites_invalid")
 		}
 		profile, err := store.Load(ctx)
 		if err != nil {

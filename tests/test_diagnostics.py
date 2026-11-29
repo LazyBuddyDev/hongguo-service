@@ -2,7 +2,26 @@ import json,os,tempfile,unittest,socket,ssl,urllib.error
 from pathlib import Path
 from unittest.mock import patch
 from lazybuddy_hongguo import diagnostics as d
+from lazybuddy_hongguo.backend.account import Account, progress_rows
 class Tests(unittest.TestCase):
+ def test_account_progress_diagnostic_keeps_safe_code_and_validation_reason(self):
+  try:
+   Account.require_success({'code':0,'data':{'error_code':112,'message':'SECRET_BODY'}},{'stage':'progress_read','http_status':200})
+  except ValueError as error:
+   row=d.describe('progress_sync_failed',stage='progress_read',exception=error)
+  self.assertEqual((row['upstream_business_code'],row['validation_reason'],row['http_status']),(112,'account_rejected',200))
+  self.assertNotIn('SECRET',str(row))
+  for payload,reason in [({'code':0},'progress_invalid'),({'code':0,'video_data':[{}]*500},'progress_incomplete')]:
+   with self.assertRaises(d.ValidationError) as error:progress_rows(payload)
+   self.assertEqual(d.describe('progress_sync_failed',stage='progress_read',exception=error.exception)['validation_reason'],reason)
+ def test_progress_wrapping_allows_only_bounded_upstream_evidence(self):
+  for code,kind in [(112,'client_rejected'),(2**40,'SECRET_MESSAGE'),(True,'SECRET_QUERY')]:
+   error=d.failure('account_request_failed',stage='account_helper',upstream_diagnostic={
+    'stage':'progress_read','upstream_business_code':code,'upstream_kind':kind,'message':'SECRET'})
+   row=d.describe('progress_sync_failed',stage='progress_read',exception=error)
+   self.assertEqual(row.get('upstream_business_code'),112 if code==112 else None)
+   self.assertEqual(row.get('upstream_kind'),'client_rejected' if code==112 else None)
+   self.assertNotIn('SECRET',str(row))
  def test_helper_diagnostic_is_projected_not_copied(self):
   row=d.describe('danmaku_unavailable',stage='danmaku_upstream',upstream_diagnostic={'stage':'catalog','network_kind':'dns','cause_type':'DNSError','os_errno':11001,'source_host':'safe.example','secret':'SECRET'})
   self.assertEqual(row['network_kind'],'dns');self.assertEqual(row['upstream_stage'],'catalog');self.assertEqual(row['source_host'],'safe.example')
