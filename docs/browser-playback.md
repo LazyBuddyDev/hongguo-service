@@ -71,6 +71,8 @@ URL为127.0.0.1上的随机短期会话能力，不是上游签名地址，不�
 
 ## 定向验证
 
+0.2.25补齐网络与辅助进程诊断：沿URLError.reason及显式cause获取原始异常栈，`network_kind`区分dns、timeout、tls_certificate、tls、connection_reset/refused/closed、incomplete_read、http和transport；`cause_type`及系统错误码帮助定位，不返回异常消息。Range失败记录字节区间；弹幕区分danmaku_helper、danmaku_output、danmaku_upstream，保留退出码及经白名单投影的上游HTTP/网络信息。账号辅助程序失败同样保留诊断。`occurred_at_ms`与`pid`可关联同一原始失败的重复状态；时间表示诊断构造时间，不代表每次状态查询都重新请求了上游。取消任务的结果仍丢弃，不增加自动重试或日志文件。
+
 单位测试覆盖协议、会话、Range、取源和质量选择；具体入口由`scripts/check-changes.py`选择。不会读取真实凭据或访问真实节目。
 
 浏览器合成fixture归本服务，独立生成后交给明确指定的外部宿主，不导入宿主源码：

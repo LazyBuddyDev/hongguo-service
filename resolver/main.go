@@ -47,6 +47,8 @@ type request struct {
 	Item     string             `json:"item"`
 }
 type transport struct {
+	network      map[string]any
+	sourceHost   string
 	signer       *signerClient
 	client       *http.Client
 	cookies      map[string]string
@@ -69,6 +71,12 @@ func (t *transport) Do(ctx context.Context, r *sdk.Request) (*sdk.Response, erro
 	player := u.Host == "api5-normal-sinfonlineb.fqnovel.com" && u.Path == "/reading/bookapi/video_tab/multi_video_model/v1/" && r.Method == "GET"
 	if !api && !registration && !player && !danmaku {
 		return nil, errors.New("endpoint_rejected")
+	}
+	t.status, t.bytes, t.readOK, t.responseMeta = 0, 0, false, nil
+	t.network = nil
+	t.sourceHost = u.Hostname()
+	if danmaku {
+		t.stage = "danmaku"
 	}
 	t.status, t.bytes, t.readOK = 0, 0, false
 	t.responseMeta = nil
@@ -115,6 +123,7 @@ func (t *transport) Do(ctx context.Context, r *sdk.Request) (*sdk.Response, erro
 	}
 	response, err := t.client.Do(req)
 	if err != nil {
+		t.network = networkDiagnostic(err)
 		return nil, errors.New("transport_failed")
 	}
 	defer response.Body.Close()
@@ -125,6 +134,9 @@ func (t *transport) Do(ctx context.Context, r *sdk.Request) (*sdk.Response, erro
 	body, err := io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
 	t.status, t.bytes, t.readOK = response.StatusCode, len(body), err == nil
 	if err != nil || len(body) > 8<<20 {
+		if err != nil {
+			t.network = networkDiagnostic(err)
+		}
 		return nil, errors.New("response_invalid")
 	}
 
@@ -272,6 +284,11 @@ func resolve(input request) (result map[string]any, err error) {
 	defer func() {
 		if err != nil {
 			result = map[string]any{"stage": wire.stage, "diagnostic": map[string]any{"stage": wire.stage, "http_status": wire.status, "body_bytes": wire.bytes, "body_read_ok": wire.readOK, "response_meta": wire.responseMeta}}
+			detail := result["diagnostic"].(map[string]any)
+			detail["source_host"] = wire.sourceHost
+			for key, value := range wire.network {
+				detail[key] = value
+			}
 		}
 	}()
 	client, err := sdk.NewClient(sdk.Options{Transport: wire, ProfileStore: store, RetryAttempts: 1, DeviceResets: sdk.Int(0)})

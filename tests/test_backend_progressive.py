@@ -32,6 +32,15 @@ class FakeSource(m.Source):
         value=self.data[start:end+1];self.total=len(self.data);self.downloaded+=len(value);self.requests+=1;return value
 
 class Tests(unittest.TestCase):
+    def test_range_network_failure_keeps_original_cause_and_byte_range(self):
+        source=m.Source.__new__(m.Source);source.url='https://fixture.qznovelvod.com/a?SECRET';source.origin=None;source.proxy=False;source.tls=None;source.connection=None;source.denied=False;source.context=dict(series='123',episode=112,quality='1080p')
+        connection=Mock();connection.request.side_effect=ConnectionResetError(10054,'SECRET')
+        with patch.object(m.http.client,'HTTPSConnection',return_value=connection):
+            with self.assertRaises(ValueError) as raised:source.fetch(256,511)
+        detail=raised.exception.diagnostic
+        self.assertEqual(detail['network_kind'],'connection_reset');self.assertEqual(detail['cause_type'],'ConnectionResetError')
+        self.assertEqual((detail['range_start'],detail['range_end']),(256,511))
+        self.assertEqual(detail['stack_origin'],'exception');self.assertNotIn('SECRET',str(detail))
     def test_warmup_is_bounded_and_reused_from_memory(self):
         data,_,key,_=fixture(padding=3*1024*1024);source=FakeSource(data,key)
         source.warmup();first=source.requests

@@ -162,7 +162,9 @@ class Account:
         result=run_helper([str(helper)],input=json.dumps(request).encode(),timeout=25,memory_limit=512*1024*1024,env=local.environment())
         if len(result.stdout)>2*1024*1024:raise ValueError('account_response_invalid')
         response=json.loads(result.stdout)
-        if result.returncode or not response.get('ok'):raise ValueError('account_unavailable')
+        if result.returncode or not response.get('ok'):
+            from lazybuddy_hongguo.diagnostics import failure
+            raise failure('account_request_failed',stage='account_helper',helper_exit_code=result.returncode,upstream_code=response.get('error'),upstream_diagnostic=response.get('diagnostic'))
         if self.probe.client.confirm('')!=self.probe.uid:raise ValueError('identity_changed')
         self.profile=response.get('profile')
         if self.profile is not None:credentials.remember_device(record['uid'],self.profile)

@@ -2,6 +2,7 @@
 import http.client
 import json
 import threading
+import subprocess
 import unittest
 from unittest.mock import Mock,patch
 from lazybuddy_hongguo.backend.progressive import Server
@@ -20,6 +21,24 @@ class Source:
 
 
 class BrowserPlayback(unittest.TestCase):
+    def test_danmaku_timeout_and_invalid_output_have_distinct_stages(self):
+        for failure,reply,stage,typ in [(subprocess.TimeoutExpired(['SECRET'],25),None,'danmaku_helper','TimeoutExpired'),(None,Mock(returncode=0,stdout=b'SECRET'),'danmaku_output','JSONDecodeError')]:
+            current,_,_=self.pair();current.resolver.update(series='123',catalog=[dict(id='111',number=1,playable=True)])
+            with patch('lazybuddy_hongguo.media.run_helper',side_effect=failure,return_value=reply):
+                current.call('danmaku.read',dict(session=current.generation));result=current.danmaku_work[1].result(timeout=3)
+            self.assertEqual(result['diagnostic']['stage'],stage);self.assertEqual(result['diagnostic']['exception_type'],typ)
+            self.assertNotIn('SECRET',str(result));self.assertEqual(result['diagnostic']['stack_origin'],'exception')
+    def test_danmaku_failure_preserves_helper_diagnostics_and_context(self):
+        current,_,_=self.pair();current.resolver.update(series='123',catalog=[dict(id='111',number=1,playable=True)])
+        response=dict(ok=False,error='app_source_network_error',diagnostic=dict(stage='danmaku',http_status=503,body_bytes=0,body_read_ok=True,secret='SECRET'))
+        with patch('lazybuddy_hongguo.media.run_helper',return_value=Mock(returncode=1,stdout=json.dumps(response).encode())):
+            current.call('danmaku.read',dict(session=current.generation))
+            result=current.danmaku_work[1].result(timeout=3)
+        self.assertEqual(result['error'],'danmaku_unavailable');detail=result['diagnostic']
+        self.assertEqual(detail['event'],'danmaku_unavailable')
+        self.assertEqual(detail['helper_exit_code'],1);self.assertEqual(detail['http_status'],503)
+        self.assertEqual(detail['series'],'123');self.assertEqual(detail['episode'],1)
+        self.assertEqual(detail['upstream_code'],'app_source_network_error');self.assertNotIn('SECRET',str(detail))
     def pair(self):
         account=Mock(sync_error=None);account.probe.state='signed_in';account.probe.saved=True
         account.pending_progress.return_value=False;account.current_identity.return_value=True

@@ -1,8 +1,35 @@
-import json,os,tempfile,unittest
+import json,os,tempfile,unittest,socket,ssl,urllib.error
 from pathlib import Path
 from unittest.mock import patch
 from lazybuddy_hongguo import diagnostics as d
 class Tests(unittest.TestCase):
+ def test_helper_diagnostic_is_projected_not_copied(self):
+  row=d.describe('danmaku_unavailable',stage='danmaku_upstream',upstream_diagnostic={'stage':'catalog','network_kind':'dns','cause_type':'DNSError','os_errno':11001,'source_host':'safe.example','secret':'SECRET'})
+  self.assertEqual(row['network_kind'],'dns');self.assertEqual(row['upstream_stage'],'catalog');self.assertEqual(row['source_host'],'safe.example')
+  self.assertNotIn('SECRET',json.dumps(row))
+  row=d.describe('danmaku_unavailable',stage='danmaku_upstream',upstream_code=['SECRET'],upstream_diagnostic={'upstream_code':{'SECRET':1}})
+  self.assertNotIn('SECRET',json.dumps(row));self.assertNotIn('upstream_code',row)
+ def test_account_wrapping_preserves_original_helper_stage(self):
+  error=d.failure('account_request_failed',stage='account_helper',upstream_diagnostic={'stage':'catalog','http_status':503})
+  row=d.describe('progress_sync_failed',stage='progress_read',exception=error)
+  self.assertEqual(row['upstream_stage'],'catalog');self.assertEqual(row['http_status'],503)
+ def test_network_causes_are_classified_without_exception_messages(self):
+  for error,kind in [(socket.gaierror(11001,'SECRET'),'dns'),(TimeoutError('SECRET'),'timeout'),(ssl.SSLCertVerificationError(1,'SECRET'),'tls_certificate'),(ssl.SSLError('SECRET'),'tls'),(ConnectionResetError(10054,'SECRET'),'connection_reset')]:
+   try:raise error
+   except Exception as cause:
+    wrapped=urllib.error.URLError(cause)
+    row=d.describe('progress_sync_failed',stage='progress_read',exception=wrapped)
+   self.assertEqual(row.get('network_kind'),kind)
+   self.assertEqual(row['cause_type'],type(error).__name__)
+   self.assertTrue(any(frame['function']=='test_network_causes_are_classified_without_exception_messages' for frame in row['stack']))
+   self.assertNotIn('SECRET',json.dumps(row));self.assertGreater(row['occurred_at_ms'],0)
+ def test_http_error_status_and_host_survive_wrapping(self):
+  cause=urllib.error.HTTPError('https://safe.example/path?SECRET',503,'SECRET',{},None)
+  try:raise ValueError('SECRET') from cause
+  except Exception as error:row=d.describe('progress_sync_failed',stage='progress_read',exception=error)
+  self.assertEqual(row['http_status'],503);self.assertEqual(row['source_host'],'safe.example')
+  self.assertEqual(row['network_kind'],'http');self.assertNotIn('SECRET',json.dumps(row))
+  cause.close()
  def test_deep_exception_keeps_the_actual_origin(self):
   def origin():raise ValueError('SECRET')
   def nested(depth):return nested(depth-1) if depth else origin()

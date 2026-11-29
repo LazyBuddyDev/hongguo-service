@@ -80,9 +80,9 @@ class Source:
             if error.code in (401,403):self.denied=True;reason='media_access_denied'
             elif error.code in (301,302,303,307,308):reason='media_redirect_limit' if error.headers.get('Location') else 'media_redirect_missing_location'
             else:reason='media_http_error'
-            raise failure(reason,stage='range',context=self.context,status=error.code,source=self.url,mode='proxy' if self.proxy else 'direct') from None
+            raise failure(reason,stage='range',context=self.context,status=error.code,source=self.url,mode='proxy' if self.proxy else 'direct',exception=error,range_start=start,range_end=end) from None
         except (urllib.error.URLError,OSError,http.client.HTTPException) as error:
-            raise failure('media_network_error',stage='range',context=self.context,source=self.url,mode='proxy' if self.proxy else 'direct',exception_type=type(getattr(error,'reason',error)).__name__) from None
+            raise failure('media_network_error',stage='range',context=self.context,source=self.url,mode='proxy' if self.proxy else 'direct',exception=error,range_start=start,range_end=end) from None
     def fetch_range(self,start,end):
         request=urllib.request.Request(self.url,headers={'Range':f'bytes={start}-{end}','Accept-Encoding':'identity'})
         with self.open_range(request) as response:
@@ -109,13 +109,13 @@ class Source:
             try:
                 self.connection.request('GET',urllib.parse.urlunsplit(('', '',parsed.path or '/',parsed.query,'')),headers=dict(request.header_items())|{'User-Agent':'Python-urllib/'+urllib.request.__version__})
                 response=self.connection.getresponse()
-            except (http.client.RemoteDisconnected,BrokenPipeError,ConnectionResetError):
+            except (http.client.RemoteDisconnected,BrokenPipeError,ConnectionResetError) as error:
                 self.connection.close();self.connection=None
                 if reused:return self.open_range(request)
-                raise urllib.error.URLError('media_transport_failed') from None
-            except (OSError,http.client.HTTPException):
+                raise urllib.error.URLError(error) from error
+            except (OSError,http.client.HTTPException) as error:
                 self.connection.close();self.connection=None
-                raise urllib.error.URLError('media_transport_failed') from None
+                raise urllib.error.URLError(error) from error
             if response.status in (301,302,303,307,308):
                 location=response.headers.get('Location');response.close();self.connection.close();self.connection=None
                 if not location:

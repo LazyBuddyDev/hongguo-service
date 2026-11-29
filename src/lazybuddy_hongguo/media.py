@@ -93,16 +93,27 @@ class Media:
             helper=Path(os.environ.get('LAZYBUDDY_HONGGUO_HELPER') or str(Path(__file__).resolve().parent/'runtime/hongguo-app-resolver.exe'))
             cancelled=threading.Event()
             result=Future()
+            context={key:self.arguments.get(key) for key in ('series','episode','quality')}
             def read():
+                from .diagnostics import describe
+                stage='danmaku_helper';exit_code=None;upstream=None;detail={}
                 try:
                     from .signer import local
                     process=run_helper([str(helper)],input=wire,timeout=25,memory_limit=512*1024*1024,cancelled=cancelled,env=local.environment())
-                    if process.returncode or len(process.stdout)>2*1024*1024:raise ValueError()
+                    exit_code=process.returncode
+                    stage='danmaku_output'
+                    if len(process.stdout)>2*1024*1024:raise ValueError('helper_output_limit')
                     response=json.loads(process.stdout)
-                    if response.get('ok') is not True or not isinstance(response.get('items'),list):raise ValueError()
+                    if not isinstance(response,dict):raise ValueError('helper_output_invalid')
+                    if response.get('ok') is not True:
+                        stage='danmaku_upstream';upstream=response.get('error')
+                        raw=response.get('diagnostic')
+                        if isinstance(raw,dict):detail=dict(upstream_diagnostic=raw)
+                        raise ValueError('helper_upstream_failed')
+                    if exit_code or not isinstance(response.get('items'),list):raise ValueError('helper_output_invalid')
                     result.set_result(dict(items=response['items']))
-                except Exception:
-                    result.set_result(dict(error='danmaku_unavailable'))
+                except Exception as error:
+                    result.set_result(dict(error='danmaku_unavailable',diagnostic=describe('danmaku_unavailable',stage=stage,context=context,exception=error,helper_exit_code=exit_code,upstream_code=upstream,**detail)))
             self.danmaku_work=(cancelled,result)
             threading.Thread(target=read,daemon=True).start()
         result=self.danmaku_work[1]

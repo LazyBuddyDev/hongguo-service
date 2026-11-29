@@ -94,7 +94,10 @@ class Passport:
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308):
                 return e
-            raise ValueError('passport_http_' + str(e.code)) from None
+            raise ValueError('passport_http_' + str(e.code)) from e
+        except (urllib.error.URLError,OSError) as error:
+            error.request_url=url
+            raise
 
     def call(self, path, **params):
         with self.get(BASE + path + '?' + urllib.parse.urlencode(PARAMS | params)) as response:
