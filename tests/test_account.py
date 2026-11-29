@@ -90,9 +90,9 @@ class Tests(unittest.TestCase):
   x=self.favorite_account();x.favorites=[{'id':'12345','title':'fixture'}]
   for meta in ({'has_more':True},{'next_cursor':'more'},{'total':2}):
    with patch.object(x,'request',return_value={'shelf':{'code':0,'data':{'video_shelf_info':[],**meta}}}) as request:
-    response=x.call({'command':'favorite_set','series':'12345','favorite':False})
+    response=x.call({'command':'favorites'})
    self.assertEqual(response['favorites'],[{'id':'12345','title':'fixture'}])
-   self.assertEqual(response['favorites_error'],'favorites_sync_failed');request.assert_called_once_with('favorites')
+   self.assertEqual(response['favorites_error'],'favorites_unavailable');request.assert_called_once_with('favorites')
  def test_explicit_sync_can_retry_but_final_flush_does_not_reset_a_failure(self):
   account=self.favorite_account();account.sync_error='progress_sync_failed'
   with patch.object(account,'_sync_progress') as sync,patch.object(a,'acquire') as lock:
@@ -269,17 +269,27 @@ class Tests(unittest.TestCase):
  def favorite_account(self):
   x=a.Account();x.owner=x.probe.uid='123';x.probe.state='signed_in';x.probe.saved=True
   return x
- def test_favorite_add_and_remove_require_official_readback(self):
+ def test_favorite_add_requires_official_readback(self):
   row={'series_id':'7696437705822981182','series_title':'样例'}
   empty={'shelf':{'code':0,'data':{'video_shelf_info':[]}}};full={'shelf':{'code':0,'data':{'video_shelf_info':[row]}}}
   with patch.dict(a.os.environ,LAZYBUDDY_INSTANCE='default'):
-   for add in (True,False):
+   x=self.favorite_account()
+   with patch.object(x,'request',side_effect=[empty,{'shelf':{'code':0}},full]) as wire:
+    response=x.call({'command':'favorite_set','series':row['series_id'],'favorite':True})
+    self.assertIsNone(response['favorites_error']);self.assertTrue(x.favorites)
+    self.assertEqual([call.args[0] for call in wire.call_args_list],['favorites','favorite_set','favorites'])
+    self.assertEqual(wire.call_args_list[1].kwargs,{'series':row['series_id'],'favorite':True})
+ def test_favorite_remove_only_writes_and_updates_cache_after_success(self):
+  for reply,error in [({'shelf':{'code':0}},None),({'shelf':{'code':9}},'favorites_sync_failed'),({'shelf':[]},'favorites_sync_failed'),(TimeoutError(),'favorites_sync_failed')]:
+   with self.subTest(reply=reply),patch.dict(a.os.environ,LAZYBUDDY_INSTANCE='default'):
     x=self.favorite_account()
-    with patch.object(x,'request',side_effect=[empty if add else full,{'shelf':{'code':0}},full if add else empty]) as wire:
-     response=x.call({'command':'favorite_set','series':row['series_id'],'favorite':add})
-     self.assertIsNone(response['favorites_error']);self.assertEqual(bool(x.favorites),add)
-     self.assertEqual(wire.call_args_list[1].args[0],'favorite_set')
-     self.assertEqual(wire.call_args_list[1].kwargs,{'series':row['series_id'],'favorite':add})
+    rows=[{'id':'12345','title':'target'},{'id':'67890','title':'neighbor'}]
+    x.favorites=rows
+    with patch.object(x,'request',side_effect=[reply]) as wire:
+     response=x.call({'command':'favorite_set','series':'12345','favorite':False})
+    wire.assert_called_once_with('favorite_set',series='12345',favorite=False)
+    self.assertEqual(response['favorites_error'],error)
+    self.assertEqual(response['favorites'],rows if error else rows[1:])
  def test_favorite_write_never_claims_success_without_matching_readback(self):
   empty={'shelf':{'code':0,'data':{'video_shelf_info':[]}}}
   with patch.dict(a.os.environ,LAZYBUDDY_INSTANCE='default'):
@@ -298,7 +308,10 @@ class Tests(unittest.TestCase):
  def test_favorite_set_is_idempotent_and_validates_target(self):
   x=self.favorite_account();empty={'shelf':{'code':0,'data':{'video_shelf_info':[]}}}
   with patch.dict(a.os.environ,LAZYBUDDY_INSTANCE='default'),patch.object(x,'request',return_value=empty) as wire:
-   x.set_favorite('12345',False);wire.assert_called_once_with('favorites')
+   x.set_favorite('12345',False);wire.assert_called_once_with('favorite_set',series='12345',favorite=False)
+   x.pause_writes();wire.reset_mock()
+   with self.assertRaisesRegex(ValueError,'account_suspended'):x.set_favorite('12345',False)
+   wire.assert_not_called()
    for series,value in [('outside',True),('12345',1),('0',False)]:
     with self.assertRaises(ValueError):x.set_favorite(series,value)
 if __name__=='__main__':unittest.main()

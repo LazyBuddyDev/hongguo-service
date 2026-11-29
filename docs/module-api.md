@@ -12,7 +12,7 @@ stdin每行一个UTF-8请求，如`{"version":1,"id":"h1","method":"health","arg
 | `search` | `query`、`page` | `items`、`page`、`has_more` |
 | `account.restore/status/login/cancel/logout` | 无 | `state`、`name`、`qr_png`、错误与事务字段 |
 | `favorites.read` | 无 | pending事务，之后返回官方确认的`favorites` |
-| `favorites.set` | 十进制字符串`series`、布尔`favorite` | pending事务，之后返回官方读回或`favorites_error` |
+| `favorites.set` | 十进制字符串`series`、布尔`favorite` | pending事务，之后返回收藏快照或`favorites_error` |
 | `progress.read` | 无 | 账号隔离的`history`与同步状态 |
 | `progress.sync` | 可选 `automatic`、`handoff`、`session`、`series` | pending事务，之后返回`history`、`sync_state`、`sync_error` |
 | `progress.choose_local` | `token` | pending事务，之后返回`progress_choice_result` |
@@ -36,7 +36,7 @@ stdin每行一个UTF-8请求，如`{"version":1,"id":"h1","method":"health","arg
 
 ## 官方收藏
 
-收藏以官方账号为准。响应结构异常、声明还有分页或数量不全时报告失败，保留同账号上次确认的完整列表。添加、删除及官方读回分别验证。界面星标的乐观反馈与确认列表分离，失败或取消时恢复反馈。写入未确认期间禁止重复提交或自动补发，其他写入权限不能代替收藏权限。
+收藏以官方账号为准。读取响应结构异常、声明还有分页或数量不全时保留同账号上次确认的完整列表并报错。添加仍校验官方读回。0.2.31 起，取消收藏发送一次移除通知，直接校验写入响应，成功后从当前缓存移除该剧，无需写入前后读取收藏列表。`account.status` 只返回本机事务状态。客户端可逐项乐观移除，失败后恢复原位置。同一项待处理期间不重复提交，失败后由用户决定是否重试。其他写入权限不能代替收藏权限。
 
 ## 观看进度
 

@@ -224,15 +224,19 @@ class Account:
         if not isinstance(series,str) or not series.isascii() or not series.isdecimal() or not 1<=len(series)<=32 or int(series)==0 or type(add) is not bool:raise ValueError('invalid_favorite')
         if os.environ.get('LAZYBUDDY_INSTANCE','default')!='default' and os.environ.get('LAZYBUDDY_FAVORITES_REAL')!='1':raise ValueError('favorites_write_disabled')
         epoch=self.lifecycle_epoch
-        self.read_favorites()
-        if any(row['id']==series for row in self.favorites)!=add:
-            if not self.begin_write(epoch):raise ValueError('account_suspended')
-            try:
-                response=self.request('favorite_set',series=series,favorite=add)
-                self.require_success(response.get('shelf'),response.get('diagnostic'))
+        if add:
+            self.read_favorites()
+            if any(row['id']==series for row in self.favorites):return
+        if not self.begin_write(epoch):raise ValueError('account_suspended')
+        try:
+            response=self.request('favorite_set',series=series,favorite=add)
+            self.require_success(response.get('shelf'),response.get('diagnostic'))
+            if add:
                 self.read_favorites()
-                if any(row['id']==series for row in self.favorites)!=add:raise ValidationError('favorites_not_confirmed')
-            finally:self.end_write()
+                if not any(row['id']==series for row in self.favorites):raise ValidationError('favorites_not_confirmed')
+            else:
+                self.favorites=[row for row in self.favorites if row['id']!=series]
+        finally:self.end_write()
     def sync_progress(self, epoch=None, *, automatic=False, handoff=False, read_only=False, flush=False, retry=False, series=None):
         if epoch is None:epoch=self.lifecycle_epoch
         with self.sync_guard:
