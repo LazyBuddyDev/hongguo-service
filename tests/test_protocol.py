@@ -196,6 +196,33 @@ class ProtocolTests(unittest.TestCase):
         service.operation[0].join(2)
         self.assertEqual(call('account.status')['data']['operation_method'],'progress.sync')
 
+    def test_local_resume_offer_and_choice_results_project_only_public_fields(self):
+        class ChoiceBackend(Backend):
+            def call(self,request):
+                data=super().call(request)
+                if request['command']=='sync':
+                    value=dict(episode=1,time=5,updated=9,item='PRIVATE_RESOURCE')
+                    data['progress_offer']=dict(token='a'*32,series=request['series'],local=value,remote=dict(value,episode=2))
+                if request['command']=='choose_local':
+                    data['progress_choice_result']='synced'
+                return data
+        service=Service(ChoiceBackend)
+        def dispatch(method,**args):
+            return service.handle(dict(version=1,id='test',method=method,args=args))
+        dispatch('account.status')
+        self.assertEqual(dispatch('progress.sync',automatic=True,series='1')['error']['code'],'invalid_request')
+        self.assertEqual(dispatch('progress.sync',automatic=True,handoff=True,series='1')['data']['operation'],'pending')
+        service.operation[0].join(2)
+        result=dispatch('account.status')['data']
+        self.assertEqual(result['progress_offer']['remote']['episode'],2)
+        self.assertNotIn('PRIVATE_RESOURCE',str(result))
+        self.assertEqual(dispatch('progress.choose_local',token='a')['error']['code'],'invalid_request')
+        self.assertEqual(dispatch('progress.choose_local',token='a'*32)['data']['operation'],'pending')
+        service.operation[0].join(2)
+        result=dispatch('account.status')['data']
+        self.assertEqual(result['progress_choice_result'],'synced')
+        self.assertNotIn('progress_offer',result)
+
 
 if __name__ == '__main__':
     unittest.main()

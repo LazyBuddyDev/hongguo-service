@@ -2,6 +2,38 @@ import contextlib,importlib.util,json,math,pathlib,tempfile,unittest,sys,threadi
 from unittest.mock import patch
 from lazybuddy_hongguo.backend import account as a
 class Tests(unittest.TestCase):
+ def test_local_resume_offer_revalidates_cloud_and_never_replays(self):
+  for scenario,expected in [('success','synced'),('changed','changed'),('expired','expired'),('upload','failed'),('confirm','failed'),('isolated','unavailable')]:
+   with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root,LAZYBUDDY_PROGRESS_REAL='0' if scenario=='isolated' else '1'):
+    account=self.favorite_account()
+    account.history={'12345':dict(episode=1,time=8.,duration=30.,count=3,item='12346',updated=100.,synced=False)}
+    newer=dict(series_id='12345',vid='12347',vid_index=2,episode_count=3,last_watch_time=200,current_play_time=2000,current_total_time=30000)
+    seen=[]
+    def cloud(mode,wire=None):
+     seen.append(mode)
+     if mode=='progress_upload':
+      self.assertEqual((wire['episode'],wire['time']),(1,8000))
+      if scenario=='upload':raise OSError('offline')
+      return {'code':0}
+     if len(seen)==2 and scenario=='changed':
+      return {'code':0,'video_data':[dict(newer,current_play_time=3000)]}
+     if len(seen)==4 and scenario!='confirm':
+      return {'code':0,'video_data':[dict(newer,vid='12346',vid_index=1,last_watch_time=300,current_play_time=8000)]}
+     return {'code':0,'video_data':[newer]}
+    with patch.object(account,'cloud',side_effect=cloud),patch.object(a.time,'monotonic',return_value=10) as clock,patch.object(a.time,'time',return_value=300):
+     account.pause_writes()
+     offer=account.call(dict(command='sync',automatic=True,handoff=True,session=1,series='12345'))['progress_offer']
+     self.assertEqual((offer['local']['episode'],offer['remote']['episode']),(1,2))
+     account.resume_writes()
+     if scenario=='expired':clock.return_value=131
+     reply=account.call(dict(command='choose_local',token=offer['token']))
+     self.assertEqual(reply['progress_choice_result'],expected)
+     self.assertEqual(account.call(dict(command='choose_local',token=offer['token']))['progress_choice_result'],'expired')
+     self.assertEqual(seen.count('progress_upload'),int(scenario in ('success','upload','confirm')))
+     self.assertEqual(account.history['12345']['episode'],1 if scenario=='success' else 2)
+     if scenario in ('upload','confirm'):
+      self.assertFalse(account.pending_progress())
+      self.assertEqual(reply['sync_diagnostic']['stage'],'progress_upload' if scenario=='upload' else 'progress_confirm')
  def test_sync_failure_keeps_original_exception_stack_without_secret_values(self):
   with tempfile.TemporaryDirectory() as root,patch.dict(a.os.environ,LAZYBUDDY_DATA_DIR=root):
    account=self.favorite_account()

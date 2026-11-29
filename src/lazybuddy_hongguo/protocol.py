@@ -131,11 +131,18 @@ class Service:
             if row.get('cover'):self.covers[row['id']]=row['cover']
         data={key:raw.get(key) for key in ('state','name','error','favorites_error','operation','operation_method')}
         data['progress_handoff']=True
+        data['progress_choice']=True
         data['qr_png']=base64.b64encode(bytes(raw.get('qr') or b'')).decode('ascii')
         data['favorites']=[{**{key:row.get(key) for key in ('id','title','episodes')},'has_cover':bool(row.get('cover'))} for row in raw.get('favorites',[])]
-        if method.startswith('progress.') or raw.get('operation_method')=='progress.sync':
+        if method.startswith('progress.') or raw.get('operation_method') in ('progress.sync','progress.choose_local'):
             data['history']={series:{key:row.get(key) for key in ('episode','time','updated')} for series,row in raw.get('history',{}).items()}
             data.update({key:raw.get(key) for key in ('sync_state','sync_error')})
+        if raw.get('operation_method')=='progress.sync' and raw.get('operation')!='pending' and (offer:=raw.get('progress_offer')):
+            data['progress_offer']={key:offer[key] for key in ('token','series')}
+            for source in ('local','remote'):
+                data['progress_offer'][source]={key:offer[source][key] for key in ('episode','time','updated')}
+        if raw.get('operation_method')=='progress.choose_local' and raw.get('operation')!='pending':
+            data['progress_choice_result']=raw.get('progress_choice_result')
         from .diagnostics import describe
         for field in ('error','sync_error','favorites_error'):
             if data.get(field):
@@ -216,7 +223,8 @@ class Service:
                 return error('cover_unavailable',failure)
         commands = {'account.status': 'status', 'account.restore': 'restore', 'account.login': 'login',
                     'account.cancel': 'cancel', 'account.logout': 'logout', 'favorites.read': 'favorites',
-                    'favorites.set': 'favorite_set', 'progress.read': 'status', 'progress.sync': 'sync'}
+                    'favorites.set': 'favorite_set', 'progress.read': 'status', 'progress.sync': 'sync',
+                    'progress.choose_local':'choose_local'}
         media_commands = {'media.open': {'series', 'episode', 'quality', 'pipe','position','volume','mute','speed'}, 'media.play': set(),
             'media.pause': set(), 'media.seek': {'value'}, 'media.speed': {'value'}, 'media.boost':{'value'}, 'media.volume': {'value'},
             'media.mute': {'value'}, 'media.status': set(), 'media.close': set()}
@@ -241,7 +249,8 @@ class Service:
                 return error(code(failure),failure)
         if method not in commands:
             return error('unknown_method')
-        allowed = {'series', 'favorite'} if method == 'favorites.set' else {'automatic','handoff','session'} if method=='progress.sync' else set()
+        allowed={'favorites.set':{'series','favorite'},'progress.sync':{'automatic','handoff','session','series'},
+                 'progress.choose_local':{'token'}}.get(method,set())
         if set(args) - allowed:
             return error('invalid_request')
         if method=='progress.sync' and (
@@ -250,6 +259,14 @@ class Service:
             or ('session' in args and (not args.get('handoff') or type(args['session']) is not int or args['session']<1))
         ):
             return error('invalid_request')
+        if method=='progress.sync' and 'series' in args:
+            series=args['series']
+            if not args.get('handoff') or not isinstance(series,str) or not (1<=len(series)<=32 and series.isascii() and series.isdecimal() and int(series)>0):
+                return error('invalid_request')
+        if method=='progress.choose_local':
+            token=args.get('token')
+            if not isinstance(token,str) or len(token)!=32 or any(c not in '0123456789abcdef' for c in token):
+                return error('invalid_request')
         if method == 'favorites.set':
             series = args.get('series')
             if (not isinstance(series, str) or not series.isascii() or not series.isdecimal()
@@ -288,10 +305,11 @@ class Service:
                 if session is not None:
                     if not media.get('suspended') or media.get('session')!=session or media.get('loading'):
                         return error('player_busy')
+                    if 'series' in args and media.get('series')!=args['series']:return error('player_busy')
                 elif media.get('playing') or media.get('loading') or media.get('prepared'):
                     return error('player_busy')
             if raw is None:
-                if method in ('favorites.read','favorites.set','progress.sync'):
+                if method in ('favorites.read','favorites.set','progress.sync','progress.choose_local'):
                     if self.last_account.get('state')!='signed_in':return error('login_required')
                     replies=queue.Queue(maxsize=1)
                     account=self.account;previous=self.last_account.copy()
@@ -299,9 +317,12 @@ class Service:
                         try:result=account.call(dict(command=commands[method],**args))
                         except Exception as failure:
                             from .diagnostics import describe
-                            field='sync_error' if method=='progress.sync' else 'favorites_error'
-                            diagnostic=describe('progress_sync_failed' if method=='progress.sync' else 'favorites_sync_failed',stage=method.replace('.','_'),exception=failure)
-                            result=dict(previous,**({field:'progress_sync_failed','sync_state':'failed','sync_diagnostic':diagnostic} if method=='progress.sync' else {field:'favorites_sync_failed','favorites_diagnostic':diagnostic}))
+                            if method.startswith('progress.'):
+                                diagnostic=describe('progress_sync_failed',stage=method.replace('.','_'),exception=failure)
+                                result=dict(previous,sync_error='progress_sync_failed',sync_state='failed',sync_diagnostic=diagnostic,progress_choice_result='failed')
+                            else:
+                                diagnostic=describe('favorites_sync_failed',stage=method.replace('.','_'),exception=failure)
+                                result=dict(previous,favorites_error='favorites_sync_failed',favorites_diagnostic=diagnostic)
                         replies.put(dict(result,operation_method=method))
                     thread=threading.Thread(target=work,daemon=True)
                     self.operation=(thread,replies,method);thread.start()
